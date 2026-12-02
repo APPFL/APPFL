@@ -31,3 +31,4 @@ mlflow_configs:
   experiment_name: "appfl-lightning-mnist"
   tracking_uri: "sqlite:///./mlruns/mlflow_client2.db"     # or a tracking server, e.g. http://localhost:5001
   # run_name: "Client2"     # defaults to the client id
+  report_to_server: True    # also send the metrics to the server with the model updates

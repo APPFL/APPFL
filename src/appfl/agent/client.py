@@ -49,6 +49,9 @@ from appfl.misc.data_readiness.plots import (
     get_feature_space_distribution,
 )
 
+# Cap on the metric rows sent with one model update; the rest go with the next
+_MAX_METRIC_ROWS_PER_UPDATE = 10_000
+
 
 class ClientAgent:
     """
@@ -138,6 +141,14 @@ class ClientAgent:
             params, metadata = params
         else:
             metadata = None
+        # Metric rows not yet received by the server travel with the update; they
+        # are acknowledged in `load_parameters`, once the server has replied.
+        metrics_logger = getattr(self.trainer, "metrics_logger", None)
+        if metrics_logger is not None:
+            rows = metrics_logger.pending_rows(max_rows=_MAX_METRIC_ROWS_PER_UPDATE)
+            if rows is not None:
+                metadata = {**(metadata or {}), "_mlflow_metrics": rows}
+                self._sent_metrics_seq = rows["seq_end"]
         if self.enable_compression:
             params = self.compressor.compress_model(params)
             # Memory optimization: Garbage collection after compression
@@ -153,6 +164,9 @@ class ClientAgent:
     def load_parameters(self, params) -> None:
         """Load parameters from the server."""
         self.trainer.load_parameters(params)
+        if getattr(self, "_sent_metrics_seq", None) is not None:
+            self.trainer.metrics_logger.ack(self._sent_metrics_seq)
+            self._sent_metrics_seq = None
 
         # Memory optimization: Garbage collection after parameter loading
         if self.optimize_memory:

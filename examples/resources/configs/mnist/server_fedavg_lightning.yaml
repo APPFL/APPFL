@@ -48,6 +48,13 @@ server_configs:
   num_global_epochs: 10
   logging_output_dirname: "./output"
   logging_output_filename: "result"
+  # One MLflow run with the metrics of every client that sets
+  # `mlflow_configs.report_to_server`, prefixed by the client id (Client1_train_loss_step)
+  mlflow_configs:
+    enable_mlflow: True
+    experiment_name: "appfl-lightning-mnist"
+    tracking_uri: "sqlite:///./mlruns/mlflow_server.db"
+    run_name: "server"
   comm_configs:
     grpc_configs:
       server_uri: localhost:50051

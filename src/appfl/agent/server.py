@@ -60,6 +60,7 @@ class ServerAgent:
         self._set_num_clients()
         self._prepare_configs()
         self._create_logger()
+        self._create_metrics_writer()
         self._load_model()
         self._load_loss()
         self._load_metric()
@@ -97,6 +98,9 @@ class ServerAgent:
         :return: The updated global model (as a Dict or OrderedDict), and optional metadata (as a Dict) if `blocking` is `True`.
             Otherwise, return the `Future` object of the updated global model and optional metadata.
         """
+        metric_rows = kwargs.pop("_mlflow_metrics", None)
+        if metric_rows is not None and getattr(self, "metrics_writer", None) is not None:
+            self.metrics_writer.submit(client_id, metric_rows)
         if self.training_finished():
             global_model = self.scheduler.get_parameters(init_model=False)
             return global_model
@@ -262,6 +266,8 @@ class ServerAgent:
             self.cleaned = True
             if hasattr(self.scheduler, "clean_up"):
                 self.scheduler.clean_up()
+            if getattr(self, "metrics_writer", None) is not None:
+                self.metrics_writer.close()
 
     def _create_logger(self) -> None:
         kwargs = {}
@@ -274,6 +280,25 @@ class ServerAgent:
                 self.server_agent_config.server_configs.logging_output_filename
             )
         self.logger = ServerAgentFileLogger(**kwargs)
+
+    def _create_metrics_writer(self) -> None:
+        """
+        With `server_configs.mlflow_configs.enable_mlflow`, write the metrics that
+        clients send (`mlflow_configs.report_to_server` on the client) into one
+        MLflow run, with keys `tracking_uri`, `experiment_name` and `run_name`.
+        """
+        mlflow_configs = self.server_agent_config.server_configs.get(
+            "mlflow_configs", {}
+        )
+        self.metrics_writer = None
+        if mlflow_configs.get("enable_mlflow", False):
+            from appfl.logger.mlflow_logger import ServerMetricsWriter
+
+            self.metrics_writer = ServerMetricsWriter(
+                experiment_name=mlflow_configs.get("experiment_name", "appfl"),
+                run_name=mlflow_configs.get("run_name", "server"),
+                tracking_uri=mlflow_configs.get("tracking_uri", None),
+            )
 
     def _load_model(self) -> None:
         """

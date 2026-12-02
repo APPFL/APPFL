@@ -74,6 +74,7 @@ mlflow_configs:
   experiment_name: "appfl-lightning-mnist"
   tracking_uri: "./mlruns"     # or a tracking server, e.g. http://localhost:5001
   # run_name: "Client1"     # defaults to the client id
+  report_to_server: True    # also send the metrics to the server, see below
 ```
 
 Each client gets one MLflow run that covers all rounds. It holds the module's hyperparameters (from `save_hyperparameters()`), every metric logged with `self.log`, the `pre_*` metrics when `do_pre_validation` is on, and a `round` metric.
@@ -87,6 +88,26 @@ How often a metric is written depends on how the module logs it:
 Steps keep counting across rounds, so each metric is one continuous curve over the whole run.
 
 MLflow logging never stops training: if a write fails, the client logs a warning, keeps training, and retries after 30 seconds. Because a remote tracking server can stall each write while it retries, point `tracking_uri` at a store on the client's own disk (a `./mlruns` directory or `sqlite:///...`) when the network to the server is unreliable. The per-round results printed in the client log and sent to the server keep one value per metric (`train_loss`, the epoch value), whichever way it is logged.
+
+### Collecting all clients' metrics on the server
+
+With `report_to_server: True`, a client also sends every metric row to the server with its model updates, so one run on the server holds the curves of all clients. Add `mlflow_configs` to `server_configs` in the **server** config, as in `server_fedavg_lightning.yaml`:
+
+```yaml
+server_configs:
+  mlflow_configs:
+    enable_mlflow: True
+    experiment_name: "appfl-lightning-mnist"
+    tracking_uri: "sqlite:///./mlruns/mlflow_server.db"
+    run_name: "server"
+```
+
+Every metric in the server run is prefixed with the client id, e.g. `Client1_train_loss_step` and `Client2_pre_val_accuracy`, and keeps the client's step, so the curves match the clients' own runs.
+
+- The client's local run is written as before; sending to the server is an extra copy, not a replacement.
+- Rows not yet received by the server are kept on the client's disk under `<logging_output_dirname>/mlflow_outbox/` (or `mlflow_configs.outbox_dir`), one folder per client process, and go with the next model update. They are removed once the server has replied.
+- The server writes on a background thread and retries every 30 seconds if its tracking store fails, so a slow store never delays aggregation. A row sent twice is written once.
+- A server without `mlflow_configs` ignores the rows. A server from an APPFL version without this feature passes them to the aggregator, which ignores them, but prints them in its log every round, so turn `report_to_server` on only with an up-to-date server.
 
 With the default `tracking_uri: "./mlruns"`, the runs are written to `examples/mlruns`. To view them:
 

@@ -379,6 +379,7 @@ class GRPCServerCommunicator(GRPCCommunicatorServicer):
                             "_chunk_idx",
                             "_total_chunks",
                             "_chunk_keys",
+                            "_mlflow_metrics",
                         ]
                     }
                     if (
@@ -408,6 +409,7 @@ class GRPCServerCommunicator(GRPCCommunicatorServicer):
                         "model_key",
                         "model_url",
                         "_chunk_keys",
+                        "_mlflow_metrics",
                         "_chunk_idx",
                         "_total_chunks",
                     ]

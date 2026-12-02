@@ -1,3 +1,4 @@
+import os
 import time
 import logging
 from argparse import Namespace
@@ -68,6 +69,9 @@ class LightningTrainer(BaseTrainer):
           logger (default 50, Lightning's default); set to 1 to log every step.
         - `mlflow_configs`: optional MLflow logging, with keys `enable_mlflow`,
           `tracking_uri`, `experiment_name` and `run_name` (defaults to the client id).
+          With `report_to_server: True`, the metrics are also sent to the server with
+          the model updates, buffered on disk under `outbox_dir` (default
+          `<logging_output_dirname>/mlflow_outbox`) until the server receives them.
     """
 
     def __init__(
@@ -114,19 +118,43 @@ class LightningTrainer(BaseTrainer):
         )
 
         mlflow_configs = self.train_configs.get("mlflow_configs", {})
-        self.mlflow_logger = (
-            _RoundMetricsLogger(
+        self.mlflow_logger = None
+        if mlflow_configs.get("enable_mlflow", False):
+            run_name = mlflow_configs.get("run_name", None) or str(
+                self.client_id or "appfl-client"
+            )
+            outbox_dir = None
+            if mlflow_configs.get("report_to_server", False):
+                # One outbox per process: rows left over from an earlier run must
+                # not be sent to the server of a new experiment.
+                outbox_dir = os.path.join(
+                    mlflow_configs.get(
+                        "outbox_dir",
+                        os.path.join(
+                            self.train_configs.get(
+                                "logging_output_dirname", "./output"
+                            ),
+                            "mlflow_outbox",
+                        ),
+                    ),
+                    f"{run_name}_{time.strftime('%Y%m%d-%H%M%S')}",
+                )
+            self.mlflow_logger = _RoundMetricsLogger(
                 ClientMetricsLogger(
                     experiment_name=mlflow_configs.get("experiment_name", "appfl"),
-                    run_name=mlflow_configs.get("run_name", None)
-                    or str(self.client_id or "appfl-client"),
+                    run_name=run_name,
                     tracking_uri=mlflow_configs.get("tracking_uri", None),
+                    outbox_dir=outbox_dir,
                 )
             )
-            if mlflow_configs.get("enable_mlflow", False)
-            else None
-        )
         self.metric_names = None
+
+    @property
+    def metrics_logger(self) -> Optional[ClientMetricsLogger]:
+        """The client's `ClientMetricsLogger`; `ClientAgent` sends its outbox to the server."""
+        return (
+            self.mlflow_logger.metrics_logger if self.mlflow_logger is not None else None
+        )
 
     def train(self, **kwargs):
         if "round" in kwargs:
