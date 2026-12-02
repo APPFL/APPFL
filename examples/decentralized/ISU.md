@@ -235,15 +235,17 @@ What each part does, and when you might change it:
       ifname: <IFACE>              # see `ip -4 addr` on the login node; usually the internal / InfiniBand one
   ```
 
-## 6. Start the endpoint
+## 6. Log in and start the endpoint
 
 ```bash
 export PATH=<BASE>/env/bin:$PATH
+globus-compute-endpoint login                        # log in to Globus Compute; prints a login link
 globus-compute-endpoint start <ENDPOINT_NAME>
 ```
 
-- The first time you start it, it prints a **Globus login link**. Open it in a browser, log in with the Globus identity
-  you will use for DAISY (your ISU identity is fine), and paste the code back. The identity matters: by default
+- `globus-compute-endpoint login` prints a **Globus login link**. Open it in a browser. On the Globus login page,
+  search for **Iowa State University** in the organization box, log in with your ISU NetID, and paste the code back. The login is saved under `~/.globus_compute/`, so you
+  log in once per machine; to switch identities, run `globus-compute-endpoint logout` first. The identity matters: by default
   **only the identity that owns the endpoint can send it tasks**; we will sort out who submits tasks when we set up the real run.
 - The endpoint keeps running after you log out.
 
@@ -267,8 +269,8 @@ they prefer another host for it.
 
 ## 7. Test the endpoint
 
-Run this on the login node, in the same environment, with your UUID. The first run asks you to log in (a link, as in
-step 6) with the **same Globus identity**.
+Run this on the login node, in the same environment, with your UUID. It uses the login from step 6, so the task is
+sent as the endpoint owner, which is what a single-user endpoint requires.
 
 ```bash
 export PATH=<BASE>/env/bin:$PATH
@@ -307,7 +309,14 @@ python <BASE>/test_endpoint.py
   your environment, with APPFL importable. That is everything the CIFAR-10 example needs.
 - `CombinedCode()` sends the function as source code, not bytecode, so it works even if the Python versions on the two
   sides differ. APPFL uses it too.
-- You can run the same script from your laptop instead (`pip install "globus-compute-sdk==4.20.0"`).
+- **Testing from a different machine** (for example your laptop): install the same version there and **log in first**,
+  with the same Globus identity that owns the endpoint (again choose **Iowa State University** on the login page). Otherwise the task is rejected, or sent as someone else.
+
+  ```bash
+  pip install "globus-compute-sdk==4.20.0" "globus-compute-endpoint==4.20.0"   # the endpoint package provides `login`
+  globus-compute-endpoint login
+  python test_endpoint.py
+  ```
 
 ### Troubleshooting
 
