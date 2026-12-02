@@ -84,7 +84,9 @@ How often a metric is written depends on how the module logs it:
 - `self.log("train_loss", loss, on_step=True)`: the value of every `log_every_n_steps`-th step. Steps in between are not written, so set `log_every_n_steps: 1` for a point at every step.
 - Both `on_step=True` and `on_epoch=True` (as in `lightning_cnn.py`): two metrics, `train_loss_step` and `train_loss_epoch`.
 
-Steps keep counting across rounds, so each metric is one continuous curve over the whole run. The per-round results printed in the client log and sent to the server keep one value per metric (`train_loss`, the epoch value), whichever way it is logged.
+Steps keep counting across rounds, so each metric is one continuous curve over the whole run.
+
+MLflow logging never stops training: if a write fails, the client logs a warning, keeps training, and retries after 30 seconds. Because a remote tracking server can stall each write while it retries, point `tracking_uri` at a store on the client's own disk (a `./mlruns` directory or `sqlite:///...`) when the network to the server is unreliable. The per-round results printed in the client log and sent to the server keep one value per metric (`train_loss`, the epoch value), whichever way it is logged.
 
 With the default `tracking_uri: "./mlruns"`, the runs are written to `examples/mlruns`. To view them:
 

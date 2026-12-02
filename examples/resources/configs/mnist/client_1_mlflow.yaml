@@ -29,5 +29,5 @@ comm_configs:
 mlflow_configs:
   enable_mlflow: True
   experiment_name: "appfl-lightning-mnist"
-  tracking_uri: "./mlruns"     # or a tracking server, e.g. http://localhost:5001
+  tracking_uri: "sqlite:///./mlruns/mlflow_client1.db"     # or a tracking server, e.g. http://localhost:5001
   # run_name: "Client1"     # defaults to the client id

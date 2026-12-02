@@ -1,36 +1,54 @@
 import time
 import logging
+from argparse import Namespace
 from typing import Any, Dict, Optional
 from omegaconf import DictConfig
 from torch.utils.data import Dataset, DataLoader
 from appfl.algorithm.trainer.base_trainer import BaseTrainer
+from appfl.logger.mlflow_logger import ClientMetricsLogger
 
 try:
     import lightning.pytorch as pl
-    from lightning.pytorch.loggers import MLFlowLogger
+    from lightning.pytorch.loggers import Logger
 except ImportError:  # standalone `pytorch_lightning` package
     import pytorch_lightning as pl
-    from pytorch_lightning.loggers import MLFlowLogger
+    from pytorch_lightning.loggers import Logger
 
 logging.getLogger("lightning.pytorch").setLevel(logging.WARNING)
 logging.getLogger("pytorch_lightning").setLevel(logging.WARNING)
 
 
-class _RoundMLFlowLogger(MLFlowLogger):
+class _RoundMetricsLogger(Logger):
     """
-    MLflow logger shared by all rounds of one client. A new `pl.Trainer` is
-    created every round, so Lightning's step counter restarts from zero; this
-    logger shifts each round's steps by the steps of all previous rounds.
+    Lightning logger shared by all rounds of one client; it forwards everything to a
+    `ClientMetricsLogger`. A new `pl.Trainer` is created every round, so Lightning's
+    step counter restarts from zero; this logger shifts each round's steps by the
+    steps of all previous rounds.
     """
 
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
+    def __init__(self, metrics_logger: ClientMetricsLogger):
+        super().__init__()
+        self.metrics_logger = metrics_logger
         self.step_offset = 0
 
+    @property
+    def name(self) -> str:
+        return "appfl"
+
+    @property
+    def version(self) -> int:
+        return 0
+
+    def log_hyperparams(self, params, *args, **kwargs):
+        if isinstance(params, Namespace):
+            params = vars(params)
+        self.metrics_logger.log_params(dict(params))
+
     def log_metrics(self, metrics: Dict[str, float], step: Optional[int] = None):
-        if step is not None:
-            step += self.step_offset
-        super().log_metrics(metrics, step)
+        self.metrics_logger.log_step(metrics, (step or 0) + self.step_offset)
+
+    def finalize(self, status: str):
+        self.metrics_logger.end_run("FINISHED" if status == "success" else "FAILED")
 
 
 class LightningTrainer(BaseTrainer):
@@ -97,11 +115,13 @@ class LightningTrainer(BaseTrainer):
 
         mlflow_configs = self.train_configs.get("mlflow_configs", {})
         self.mlflow_logger = (
-            _RoundMLFlowLogger(
-                experiment_name=mlflow_configs.get("experiment_name", "appfl"),
-                run_name=mlflow_configs.get("run_name", None)
-                or str(self.client_id or "appfl-client"),
-                tracking_uri=mlflow_configs.get("tracking_uri", None),
+            _RoundMetricsLogger(
+                ClientMetricsLogger(
+                    experiment_name=mlflow_configs.get("experiment_name", "appfl"),
+                    run_name=mlflow_configs.get("run_name", None)
+                    or str(self.client_id or "appfl-client"),
+                    tracking_uri=mlflow_configs.get("tracking_uri", None),
+                )
             )
             if mlflow_configs.get("enable_mlflow", False)
             else None
