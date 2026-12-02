@@ -105,9 +105,42 @@ server_configs:
 Every metric in the server run is prefixed with the client id, e.g. `Client1_train_loss_step` and `Client2_pre_val_accuracy`, and keeps the client's step, so the curves match the clients' own runs.
 
 - The client's local run is written as before; sending to the server is an extra copy, not a replacement.
-- Rows not yet received by the server are kept on the client's disk under `<logging_output_dirname>/mlflow_outbox/` (or `mlflow_configs.outbox_dir`), one folder per client process, and go with the next model update. They are removed once the server has replied.
+- Rows not yet received by the server are kept on the client's disk under `<logging_output_dirname>/mlflow_outbox/` (or `mlflow_configs.outbox_dir`), one folder per client process named `<client id>_<time>`, and go with the next model update. They are removed once the server has replied.
+- Rows that never reached the server (the client lost the connection or crashed) can be added to the server run afterwards with `appfl-mlflow-sync`, see below.
 - The server writes on a background thread and retries every 30 seconds if its tracking store fails, so a slow store never delays aggregation. A row sent twice is written once.
 - A server without `mlflow_configs` ignores the rows. A server from an APPFL version without this feature passes them to the aggregator, which ignores them, but prints them in its log every round, so turn `report_to_server` on only with an up-to-date server.
+
+#### Adding missed rows later
+
+This is usually not needed: while a client stays connected, every row reaches the server with the next model update, including the last round's. Sync only when the server run is missing points that the client's local run has, e.g. after a client lost its connection to the server or crashed.
+
+Each client process keeps its rows in its own outbox folder, `<logging_output_dirname>/mlflow_outbox/<client id>_<time>`, and prints that path in the client log when it starts. Pass that folder to `appfl-mlflow-sync`, run on a machine that can reach the server's tracking store. When the server is on another machine, there are two ways:
+
+**Copy the outbox folder to the server** and run the tool there. This works with any store, including a SQLite file or `./mlruns` folder on the server. The folder holds three small files (`rows.jsonl`, `acked_seq`, `source`), so any copy method works; keep the folder name, since the client id is taken from it.
+
+```bash
+# on the client machine
+scp -r ./output/mlflow_outbox/Client1_20261202-101500 user@server:~/appfl_sync/
+
+# on the server machine, from the directory the server ran in
+appfl-mlflow-sync ~/appfl_sync/Client1_20261202-101500 \
+  --tracking-uri sqlite:///./mlruns/mlflow_server.db \
+  --experiment-name appfl-lightning-mnist      # writes to the latest run named "server"
+```
+
+**Or run it on the client against the server's MLflow tracking server**, if the server logs to one (e.g. `mlflow server --host 0.0.0.0 --port 5001`, with `tracking_uri: "http://<server>:5001"` in the server config) and the client can reach that port:
+
+```bash
+appfl-mlflow-sync ./output/mlflow_outbox/Client1_20261202-101500 \
+  --tracking-uri http://<server>:5001 \
+  --experiment-name appfl-lightning-mnist
+```
+
+- Pass only the folders of the experiment you sync: all folders given are written to the same run. The parent `mlflow_outbox` folder is refused, since it can hold folders of several experiments.
+- The metrics are named `<client id>_<metric>` like on the server, with the client id taken from the folder name (`--client-id` to override).
+- The server run records how far it has written each client's outbox, so rows it already has are skipped and running the tool twice writes nothing new. Written rows are removed from the outbox the tool is given, so syncing a copy leaves the client's original folder as it was; syncing it again later is harmless.
+- `--run-id` picks the run directly; `--run-name` (default `server`) picks a run in `--experiment-name`, which is created if missing. Use `--run-id` (shown in the MLflow UI) when the experiment holds several runs named `server`, since `--experiment-name` picks the latest, which may not be the experiment the folder belongs to. `--dry-run` only reports what would be written.
+- The last round's rows always stay in the outbox (the client stops before handling the server's final reply), but the server already wrote them, so syncing skips them.
 
 With the default `tracking_uri: "./mlruns"`, the runs are written to `examples/mlruns`. To view them:
 

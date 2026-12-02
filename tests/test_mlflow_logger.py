@@ -5,7 +5,10 @@ import pytest
 
 mlflow = pytest.importorskip("mlflow")
 
-from appfl.logger.mlflow_logger import ClientMetricsLogger  # noqa: E402
+from appfl.logger.mlflow_logger import (  # noqa: E402
+    ClientMetricsLogger,
+    ServerMetricsWriter,
+)
 
 
 def _logger(tmp_path, outbox=True, **kwargs):
@@ -170,3 +173,106 @@ def test_missing_mlflow_fails_at_construction(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "mlflow", None)
     with pytest.raises(ImportError, match="pip install mlflow"):
         _logger(tmp_path)
+
+
+def test_payload_names_its_outbox_and_carries_each_rows_seq(tmp_path):
+    logger = _logger(tmp_path)
+    logger.log_step({"a": 1.0, "b": 2.0}, step=1)
+    payload = logger.pending_rows()
+    assert payload["seq"] == [1, 2]
+    assert payload["source"] == _logger(tmp_path).pending_rows()["source"]
+    other = ClientMetricsLogger(
+        tracking_uri=f"file:{tmp_path / 'mlruns'}",
+        outbox_dir=str(tmp_path / "other_outbox"),
+    )
+    other.log_step({"a": 1.0}, step=1)
+    assert other.pending_rows()["source"] != payload["source"]
+
+
+def _writer(tmp_path, **kwargs):
+    return ServerMetricsWriter(
+        experiment_name="appfl-test",
+        run_name="server",
+        tracking_uri=f"file:{tmp_path / 'mlruns'}",
+        **kwargs,
+    )
+
+
+def test_server_writer_prefixes_metrics_with_the_client_id(tmp_path):
+    client1 = _logger(tmp_path)
+    other =ClientMetricsLogger(
+        tracking_uri=f"file:{tmp_path / 'mlruns'}",
+        outbox_dir=str(tmp_path / "outbox2"),
+    )
+    client1.log_step({"loss": 0.9}, step=1)
+    client1.log_step({"loss": 0.7}, step=2)
+    other.log_step({"loss": 0.5}, step=1)
+
+    writer = _writer(tmp_path)
+    writer.submit("Client1", client1.pending_rows())
+    writer.submit("Client2", other.pending_rows())
+    writer.close()
+
+    assert _history(tmp_path, writer.run_id, "Client1_loss") == [(1, 0.9), (2, 0.7)]
+    assert _history(tmp_path, writer.run_id, "Client2_loss") == [(1, 0.5)]
+    run = mlflow.tracking.MlflowClient(
+        tracking_uri=f"file:{tmp_path / 'mlruns'}"
+    ).get_run(writer.run_id)
+    assert run.info.run_name == "server"
+    assert run.info.status == "FINISHED"
+
+
+def test_server_writer_writes_resent_rows_once(tmp_path):
+    client = _logger(tmp_path)
+    client.log_step({"loss": 1.0}, step=1)
+    first = client.pending_rows()
+    client.log_step({"loss": 2.0}, step=2)
+    second = client.pending_rows()  # unacked: contains step 1 again
+
+    # A restarted client has a new outbox, whose seq starts again from 1
+    restarted = ClientMetricsLogger(
+        tracking_uri=f"file:{tmp_path / 'mlruns'}",
+        outbox_dir=str(tmp_path / "outbox_restarted"),
+    )
+    restarted.log_step({"loss": 3.0}, step=3)
+
+    writer = _writer(tmp_path)
+    for payload in (first, second, second, restarted.pending_rows()):
+        writer.submit("Client1", payload)
+    writer.close()
+    assert _history(tmp_path, writer.run_id, "Client1_loss") == [
+        (1, 1.0),
+        (2, 2.0),
+        (3, 3.0),
+    ]
+
+
+def test_server_writer_retries_after_a_store_failure(tmp_path, monkeypatch):
+    from mlflow.tracking import MlflowClient
+
+    real_log_batch = MlflowClient.log_batch
+    calls = []
+
+    def flaky(self, *args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("tracking store unavailable")
+        return real_log_batch(self, *args, **kwargs)
+
+    monkeypatch.setattr(MlflowClient, "log_batch", flaky)
+    client = _logger(tmp_path)
+    client.log_step({"loss": 1.0}, step=1)
+
+    writer = _writer(tmp_path, retry_after_s=0.05)
+    writer.submit("Client1", client.pending_rows())
+    writer.close()
+    assert len(calls) >= 2
+    assert _history(tmp_path, writer.run_id, "Client1_loss") == [(1, 1.0)]
+
+
+def test_server_writer_ignores_malformed_payloads(tmp_path):
+    writer = _writer(tmp_path)
+    writer.submit("Client1", {"keys": ["loss"], "seq": [1, 2], "k": [0]})
+    writer.submit("Client1", "not a payload")
+    writer.close()
+    assert writer.run_id is None

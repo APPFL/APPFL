@@ -19,16 +19,18 @@ server, with every metric prefixed by the client id.
 import json
 import logging
 import os
+import re
 import threading
 import time
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 _log = logging.getLogger(__name__)
 
 # MLflow limits per `log_batch` call
 _MAX_METRICS_PER_BATCH = 1000
 _MAX_PARAMS_PER_BATCH = 100
+_MAX_TAGS_PER_BATCH = 100
 _MAX_PARAM_VALUE_LENGTH = 6000
 
 
@@ -65,7 +67,7 @@ class ClientMetricsLogger:
         self._client = None
         self._failing = {"local": False, "outbox": False}
         self._local_retry_at = 0.0
-        self.outbox: Optional[_MetricOutbox] = None
+        self.outbox: Optional[MetricOutbox] = None
         if outbox_dir is not None:
             self._guarded("outbox", self._open_outbox, outbox_dir)
 
@@ -133,7 +135,7 @@ class ClientMetricsLogger:
             self._guarded("outbox", self.outbox.ack, seq)
 
     def _open_outbox(self, outbox_dir: str) -> None:
-        self.outbox = _MetricOutbox(outbox_dir)
+        self.outbox = MetricOutbox(outbox_dir)
 
     def _guarded(self, sink: str, fn, *args) -> None:
         try:
@@ -181,7 +183,7 @@ class ClientMetricsLogger:
             client.log_batch(self.run_id, params=rows[i : i + _MAX_PARAMS_PER_BATCH])
 
 
-class _MetricOutbox:
+class MetricOutbox:
     """
     Metric rows not yet delivered to the server, kept in one directory:
     `rows.jsonl` (one JSON row per line), `acked_seq` (the delivery cursor) and
@@ -278,7 +280,9 @@ class ServerMetricsWriter:
     Writing happens on a background thread, so a slow or unreachable tracking
     store never delays aggregation. Rows that fail to be written are kept in
     memory and retried every `retry_after_s` seconds; rows a client sends again
-    (e.g. after a lost response) are written only once.
+    (e.g. after a lost response) are written only once. How far each client
+    outbox is written is kept in a run tag (`seq_tag`), so `appfl-mlflow-sync`
+    can later add only the rows the server never received.
 
     :param experiment_name: MLflow experiment of the run, created if missing.
     :param run_name: name of the run.
@@ -323,25 +327,15 @@ class ServerMetricsWriter:
 
     def submit(self, client_id: Any, payload: Dict[str, Any]) -> None:
         """Queue one client's rows for writing; never raises."""
-        from mlflow.entities import Metric
-
         client_id = str(client_id)
         try:
-            keys = payload["keys"]
-            columns = [payload[c] for c in ("seq", "k", "step", "value", "ts")]
-            if len({len(c) for c in columns}) != 1:
-                raise ValueError("columns of different lengths")
             source = (client_id, str(payload.get("source", "")))
             with self._lock:
                 if self._closing.is_set():
                     return
                 last_seq = self._received_seq.get(source, 0)
-                rows = [
-                    Metric(f"{client_id}_{keys[k]}", float(value), int(ts), int(step))
-                    for seq, k, step, value, ts in zip(*columns)
-                    if seq > last_seq
-                ]
-                self._received_seq[source] = max([last_seq] + list(columns[0]))
+                rows = payload_rows(client_id, payload, after_seq=last_seq)
+                self._received_seq[source] = max([last_seq] + list(payload["seq"]))
                 self._buffer.extend(rows)
                 self._drop_overflow()
         except Exception as e:
@@ -398,9 +392,7 @@ class ServerMetricsWriter:
                 self.run_id = _create_run(client, self.experiment_name, self.run_name)
                 self._client = client
             for i in range(0, len(rows), _MAX_METRICS_PER_BATCH):
-                self._client.log_batch(
-                    self.run_id, metrics=rows[i : i + _MAX_METRICS_PER_BATCH]
-                )
+                log_rows(self._client, self.run_id, rows[i : i + _MAX_METRICS_PER_BATCH])
         except Exception as e:
             if not self._failing:
                 _log.warning(
@@ -419,6 +411,55 @@ class ServerMetricsWriter:
         if overflow > 0:
             del self._buffer[:overflow]
             _log.warning(f"MLflow server writer dropped the {overflow} oldest rows")
+
+
+def seq_tag(client_id: str, source: str) -> str:
+    """
+    Name of the run tag holding the highest `seq` of one client outbox already
+    written to the run, so rows sent again or synced later are written once.
+    """
+    return f"appfl.written_seq.{re.sub(r'[^A-Za-z0-9_.-]', '_', client_id)}.{source}"
+
+
+def payload_rows(
+    client_id: str, payload: Dict[str, Any], after_seq: int = 0
+) -> List[Tuple[str, int, Any]]:
+    """
+    The rows of a `ClientMetricsLogger.pending_rows` payload with `seq > after_seq`,
+    as `(seq tag, seq, Metric)` with the metric named `<client_id>_<key>`.
+    """
+    from mlflow.entities import Metric
+
+    keys = payload["keys"]
+    columns = [payload[c] for c in ("seq", "k", "step", "value", "ts")]
+    if len({len(c) for c in columns}) != 1:
+        raise ValueError("columns of different lengths")
+    tag = seq_tag(client_id, str(payload.get("source", "")))
+    return [
+        (tag, int(seq), Metric(f"{client_id}_{keys[k]}", float(value), int(ts), int(step)))
+        for seq, k, step, value, ts in zip(*columns)
+        if seq > after_seq
+    ]
+
+
+def log_rows(client, run_id: str, rows: List[Tuple[str, int, Any]]) -> None:
+    """
+    Write at most `_MAX_METRICS_PER_BATCH` rows from `payload_rows` and advance
+    the seq tag of each outbox they come from.
+    """
+    from mlflow.entities import RunTag
+
+    written: Dict[str, int] = {}
+    for tag, seq, _ in rows:
+        written[tag] = max(written.get(tag, 0), seq)
+    tags = [RunTag(tag, str(seq)) for tag, seq in written.items()]
+    client.log_batch(
+        run_id,
+        metrics=[metric for _, _, metric in rows],
+        tags=tags[:_MAX_TAGS_PER_BATCH],
+    )
+    for i in range(_MAX_TAGS_PER_BATCH, len(tags), _MAX_TAGS_PER_BATCH):
+        client.log_batch(run_id, tags=tags[i : i + _MAX_TAGS_PER_BATCH])
 
 
 def _mlflow_client(tracking_uri: Optional[str]):

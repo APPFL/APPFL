@@ -126,7 +126,8 @@ class LightningTrainer(BaseTrainer):
             outbox_dir = None
             if mlflow_configs.get("report_to_server", False):
                 # One outbox per process: rows left over from an earlier run must
-                # not be sent to the server of a new experiment.
+                # not be sent to the server of a new experiment. The folder starts
+                # with the client id, which `appfl-mlflow-sync` uses as the prefix.
                 outbox_dir = os.path.join(
                     mlflow_configs.get(
                         "outbox_dir",
@@ -137,7 +138,7 @@ class LightningTrainer(BaseTrainer):
                             "mlflow_outbox",
                         ),
                     ),
-                    f"{run_name}_{time.strftime('%Y%m%d-%H%M%S')}",
+                    f"{self.client_id or run_name}_{time.strftime('%Y%m%d-%H%M%S')}",
                 )
             self.mlflow_logger = _RoundMetricsLogger(
                 ClientMetricsLogger(
@@ -147,6 +148,12 @@ class LightningTrainer(BaseTrainer):
                     outbox_dir=outbox_dir,
                 )
             )
+            if outbox_dir is not None and self.logger is not None:
+                self.logger.info(
+                    f"MLflow metrics not yet received by the server are kept in {outbox_dir}; "
+                    f"if any are missed, add them to the server run with "
+                    f"`appfl-mlflow-sync {outbox_dir} --tracking-uri <server store> --experiment-name <name>`"
+                )
         self.metric_names = None
 
     @property
