@@ -47,13 +47,23 @@ class _StubLogger:
         pass
 
 
-def _make_trainer(train_configs, client_id="Client1"):
+class StepLoggingModule(TinyModule):
+    """Logs `train_loss` at both step and epoch level."""
+
+    def training_step(self, batch, batch_idx):
+        x, y = batch
+        loss = F.cross_entropy(self(x), y)
+        self.log("train_loss", loss, on_step=True, on_epoch=True)
+        return loss
+
+
+def _make_trainer(train_configs, client_id="Client1", model_cls=TinyModule):
     torch.manual_seed(0)
     x = torch.randn(64, 4)
     y = (x[:, 0] > 0).long()
     dataset = TensorDataset(x, y)
     return LightningTrainer(
-        model=TinyModule(),
+        model=model_cls(),
         train_dataset=dataset,
         val_dataset=dataset,
         train_configs=OmegaConf.create(train_configs),
@@ -144,6 +154,57 @@ def test_mlflow_logs_all_rounds_into_one_run(tmp_path):
         assert steps == sorted(steps) and len(set(steps)) == 3
     # Pre-validation goes to pre_val_loss only, so val_loss has one point per round
     assert len(client.get_metric_history(runs[0].info.run_id, "val_loss")) == 3
+
+
+def test_mlflow_step_metrics_form_one_curve_across_rounds(tmp_path):
+    mlflow = pytest.importorskip("mlflow")
+    tracking_uri = f"file:{tmp_path / 'mlruns'}"
+    trainer = _make_trainer(
+        {
+            "mode": "epoch",
+            "num_local_epochs": 1,
+            "train_batch_size": 16,  # 64 samples: 4 steps per round
+            "log_every_n_steps": 1,
+            "mlflow_configs": {
+                "enable_mlflow": True,
+                "tracking_uri": tracking_uri,
+                "experiment_name": "appfl-test",
+            },
+        },
+        model_cls=StepLoggingModule,
+    )
+    for _ in range(3):
+        trainer.train()
+
+    client = mlflow.tracking.MlflowClient(tracking_uri=tracking_uri)
+    run_id = client.search_runs(
+        [client.get_experiment_by_name("appfl-test").experiment_id]
+    )[0].info.run_id
+
+    step_points = [m.step for m in client.get_metric_history(run_id, "train_loss_step")]
+    assert len(step_points) == 12  # every step of all 3 rounds
+    assert step_points == sorted(step_points) and len(set(step_points)) == 12
+    assert len(client.get_metric_history(run_id, "train_loss_epoch")) == 3
+
+    # The per-round results keep a single `train_loss` (the epoch value)
+    _, metrics = trainer.get_parameters()
+    assert "train_loss" in metrics
+    assert "train_loss_step" not in metrics and "train_loss_epoch" not in metrics
+
+
+def test_round_metrics_drops_step_and_epoch_forks():
+    metrics = LightningTrainer._round_metrics(
+        {
+            "train_loss": torch.tensor(0.5),
+            "train_loss_step": torch.tensor(0.4),
+            "train_loss_epoch": torch.tensor(0.5),
+            "val_loss": torch.tensor(0.6),
+            "lr_step": torch.tensor(0.1),  # no `lr` key, so it is not a fork
+        }
+    )
+    assert metrics == pytest.approx(
+        {"train_loss": 0.5, "val_loss": 0.6, "lr_step": 0.1}
+    )
 
 
 def test_client_agent_copies_client_mlflow_configs_to_trainer():

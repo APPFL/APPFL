@@ -58,6 +58,7 @@ These keys live under `client_configs.train_configs` in the server config that a
 | `train_batch_size`, `val_batch_size`, `train_data_shuffle`, `num_workers` | Data loader settings |
 | `do_validation` | Run the module's `validation_step` at the end of each local epoch |
 | `do_pre_validation` | Run the module's `validation_step` on the received global model before local training; its metrics are reported with a `pre_` prefix (e.g. `pre_val_accuracy`) |
+| `log_every_n_steps` | How often metrics logged with `on_step=True` are sent to the logger (default 50, Lightning's default; 1 logs every step) |
 
 `optim`, `optim_args` and `loss_fn` are no longer used for training (compared to the pytorch-compatible `VanillaTrainer`), since the module defines them. `loss_fn_path` and `metric_path` are only used if the server runs its own validation.
 
@@ -76,6 +77,14 @@ mlflow_configs:
 ```
 
 Each client gets one MLflow run that covers all rounds. It holds the module's hyperparameters (from `save_hyperparameters()`), every metric logged with `self.log`, the `pre_*` metrics when `do_pre_validation` is on, and a `round` metric.
+
+How often a metric is written depends on how the module logs it:
+
+- `self.log("train_loss", loss, on_epoch=True)`: one point per epoch, the mean over the epoch.
+- `self.log("train_loss", loss, on_step=True)`: the value of every `log_every_n_steps`-th step. Steps in between are not written, so set `log_every_n_steps: 1` for a point at every step.
+- Both `on_step=True` and `on_epoch=True` (as in `lightning_cnn.py`): two metrics, `train_loss_step` and `train_loss_epoch`.
+
+Steps keep counting across rounds, so each metric is one continuous curve over the whole run. The per-round results printed in the client log and sent to the server keep one value per metric (`train_loss`, the epoch value), whichever way it is logged.
 
 With the default `tracking_uri: "./mlruns"`, the runs are written to `examples/mlruns`. To view them:
 

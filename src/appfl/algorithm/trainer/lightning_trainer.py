@@ -46,6 +46,8 @@ class LightningTrainer(BaseTrainer):
         - `train_batch_size`, `val_batch_size`, `train_data_shuffle`, `num_workers`
         - `do_validation`: run the module's `validation_step` at the end of each local epoch
         - `do_pre_validation`: run the module's `validation_step` on the received global model before local training.
+        - `log_every_n_steps`: how often metrics logged with `on_step=True` are sent to the
+          logger (default 50, Lightning's default); set to 1 to log every step.
         - `mlflow_configs`: optional MLflow logging, with keys `enable_mlflow`,
           `tracking_uri`, `experiment_name` and `run_name` (defaults to the client id).
     """
@@ -143,9 +145,7 @@ class LightningTrainer(BaseTrainer):
             ),
         )
 
-        self.val_results.update(
-            {k: float(v) for k, v in trainer.callback_metrics.items()}
-        )
+        self.val_results.update(self._round_metrics(trainer.callback_metrics))
         if self.mlflow_logger is not None:
             self.mlflow_logger.log_metrics(
                 {"round": self.round + 1}, step=trainer.global_step
@@ -181,11 +181,27 @@ class LightningTrainer(BaseTrainer):
             enable_progress_bar=False,
             enable_model_summary=False,
             num_sanity_val_steps=0,
+            log_every_n_steps=self.train_configs.get("log_every_n_steps", 50),
             default_root_dir=self.train_configs.get(
                 "logging_output_dirname", "./output"
             ),
             **kwargs,
         )
+
+    @staticmethod
+    def _round_metrics(callback_metrics) -> Dict[str, float]:
+        """
+        Turn `trainer.callback_metrics` into the per-round results sent to the server.
+        A metric logged with both `on_step=True` and `on_epoch=True` appears as
+        `<name>`, `<name>_step` and `<name>_epoch`; only `<name>` (the epoch value)
+        is kept, so step-level logging does not change the per-round results.
+        """
+        metrics = {k: float(v) for k, v in callback_metrics.items()}
+        for name in list(metrics):
+            for suffix in ("_step", "_epoch"):
+                if name.endswith(suffix) and name[: -len(suffix)] in metrics:
+                    del metrics[name]
+        return metrics
 
     def _sanity_check(self):
         assert self.train_configs.get("mode", None) in ["epoch", "step"], (

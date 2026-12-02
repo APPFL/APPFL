@@ -10,6 +10,9 @@ client_configs:
     # and on the received global model before local training (`pre_*` metrics)
     do_validation: True
     do_pre_validation: True
+    # Send metrics logged with `on_step=True` to the logger every N steps
+    # (Lightning's default is 50; 1 logs every step)
+    log_every_n_steps: 10
     # Data loader
     train_batch_size: 64
     val_batch_size: 64
