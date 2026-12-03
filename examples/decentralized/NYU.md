@@ -265,7 +265,7 @@ What each part does, and when you might change it:
 ```bash
 export PATH=<BASE>/env/bin:$PATH
 globus-compute-endpoint login                        # log in to Globus Compute; prints a login link
-globus-compute-endpoint start <ENDPOINT_NAME>
+globus-compute-endpoint start <ENDPOINT_NAME> --detach   # --detach: run in the background and return the prompt
 ```
 
 - `globus-compute-endpoint login` prints a **Globus login link**. Open it in a browser. On the Globus login page,
@@ -273,7 +273,8 @@ globus-compute-endpoint start <ENDPOINT_NAME>
   log in once per machine; to switch identities, run `globus-compute-endpoint logout` first. The identity matters: by default
   **only the identity that owns the endpoint can send it tasks**; we will sort out who submits tasks
   when we set up the real run.
-- The endpoint keeps running after you log out.
+- `--detach` starts the endpoint as a background process, so it keeps running after you close the terminal or log
+  out. Without it, the endpoint stays in the foreground and stops when your SSH session ends.
 
 ```bash
 globus-compute-endpoint list                         # shows <ENDPOINT_NAME>, its UUID, and "Running"
@@ -285,7 +286,8 @@ Commands you will need later (run them on **the same login node**):
 
 ```bash
 globus-compute-endpoint stop <ENDPOINT_NAME>
-globus-compute-endpoint restart <ENDPOINT_NAME>      # after `git pull` in APPFL: workers import APPFL once
+globus-compute-endpoint start <ENDPOINT_NAME> --detach   # start again after a stop, e.g. after `git pull` in APPFL
+                                                     # (workers import APPFL once, so new code needs a stop + start)
 squeue -u $USER                                      # the endpoint's GPU job, while one is up
 ```
 
