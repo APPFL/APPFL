@@ -49,7 +49,7 @@ algorithm_configs:
   baseline:
     baseline: "fixed"
     baseline_kwargs:
-      threshold: 0.55           # tau; lowered from 0.7 because the lighter training reaches lower accuracy
+      threshold: 0.7            # tau
       scale: 0.5                # Y_SCALE
   pruner:
     pruner: "fidelity"
@@ -75,19 +75,19 @@ space_configs:
 evaluator_configs:
   remote:
     backend: "globus_compute"
-    endpoint_id: "578979a7-ebcc-4e02-a203-4d5042d77c47"   # ANL endpoint; this site must be logged in as its owner
+    endpoint_id: "b19c92bf-b0a2-4970-b36d-870795e57e3c"   # ANL endpoint; this site must be logged in as its owner
     timeout: 3600                # seconds per evaluation, including a cold endpoint start
     # Paths as the endpoint sees them: its APPFL checkout and a data directory on its machine.
-    evaluator_path: "/eagle/tpc/zilinghan/appfl/APPFL/examples/decentralized/resources/evaluator/cifar10_nas.py"   # TODO: check, copied from the Polaris endpoint
+    evaluator_path: "/eagle/tpc/zilinghan/appfl/APPFL/examples/decentralized/resources/evaluator/cifar10_nas.py"
     evaluator_name: "get_evaluator"
     evaluator_kwargs:
       agent_index: ${space_configs.space_kwargs.agent_index}
       num_agents: ${space_configs.space_kwargs.num_agents}
       distribution: "iid"
-      data_dir: "/eagle/tpc/zilinghan/appfl/APPFL/examples/datasets/RawData"   # TODO: check, copied from the Polaris endpoint
+      data_dir: "/eagle/tpc/zilinghan/appfl/APPFL/examples/datasets/RawData"
       download: true
-      n_epochs: 5               # training epochs per evaluation (10 in the three-site run; halved to keep the load light)
-      shard_size: 5000          # images per agent: 4,000 train + 1,000 validation (10,000 in the three-site run)
+      n_epochs: 10              # training epochs per evaluation
+      shard_size: 10000
       val_frac: 0.2
       data_seed: ${seed}
       train_seed: ${seed}       # model init, shuffle and dropout of each training run
