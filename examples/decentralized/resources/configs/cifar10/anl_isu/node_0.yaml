@@ -49,7 +49,7 @@ algorithm_configs:
   baseline:
     baseline: "fixed"
     baseline_kwargs:
-      threshold: 0.7            # tau
+      threshold: 0.55           # tau; lowered from 0.7 because the lighter training reaches lower accuracy
       scale: 0.5                # Y_SCALE
   pruner:
     pruner: "fidelity"
@@ -86,8 +86,8 @@ evaluator_configs:
       distribution: "iid"
       data_dir: "/eagle/tpc/zilinghan/appfl/APPFL/examples/datasets/RawData"   # TODO: check, copied from the Polaris endpoint
       download: true
-      n_epochs: 10              # training epochs per evaluation
-      shard_size: 10000
+      n_epochs: 5               # training epochs per evaluation (10 in the three-site run; halved to keep the load light)
+      shard_size: 5000          # images per agent: 4,000 train + 1,000 validation (10,000 in the three-site run)
       val_frac: 0.2
       data_seed: ${seed}
       train_seed: ${seed}       # model init, shuffle and dropout of each training run
