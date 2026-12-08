@@ -26,10 +26,15 @@ BASE = HERE.parent / "resources/configs/cifar10/anl_isu/node_0.yaml"
 parser = argparse.ArgumentParser()
 parser.add_argument("run")
 parser.add_argument("--connectivity", type=float, default=0.25)
-parser.add_argument("--shard-size", type=int, default=2000)
-parser.add_argument("--n-epochs", type=int, default=5, help="training epochs per evaluation")
+parser.add_argument("--shard-size", type=int, default=8000)
+parser.add_argument("--n-epochs", type=int, default=10, help="training epochs per evaluation")
 parser.add_argument("--rounds", type=int, default=20)
 parser.add_argument("--tau", type=float, default=0.40, help="ADKO success threshold")
+parser.add_argument(
+    "--scale", type=float, default=None, help="token advantage = |accuracy - tau| / scale (base config: 0.5)"
+)
+parser.add_argument("--gamma", type=float, default=None, help="weight on peers' failures (base config: 32)")
+parser.add_argument("--sigma-s", type=float, default=None, help="similarity bandwidth (base config: 0.5)")
 parser.add_argument("--seed", type=int, default=42)
 parser.add_argument("--endpoint", default="f6194403-0c4a-4254-8b8f-d36c55ca5f9c")
 parser.add_argument(
@@ -95,6 +100,12 @@ for h in hosts:
     cfg.comm_configs.grpc_configs.connect_timeout = wait
     cfg.comm_configs.grpc_configs.wait_timeout = wait
     cfg.algorithm_configs.baseline.baseline_kwargs.threshold = args.tau
+    if args.scale is not None:
+        cfg.algorithm_configs.baseline.baseline_kwargs.scale = args.scale
+    if args.gamma is not None:
+        cfg.algorithm_configs.weights.gamma = args.gamma
+    if args.sigma_s is not None:
+        cfg.algorithm_configs.weights.sigma_s = args.sigma_s
     cfg.space_configs.space_kwargs.agent_index = i
     cfg.space_configs.space_kwargs.num_agents = n
     remote = cfg.evaluator_configs.remote
@@ -116,6 +127,9 @@ summary = {
     "n_epochs": args.n_epochs,
     "rounds": args.rounds,
     "tau": args.tau,
+    # What the agents actually run with, base config included, so two runs can be told apart.
+    "scale": float(cfg.algorithm_configs.baseline.baseline_kwargs.scale),
+    "weights": OmegaConf.to_container(cfg.algorithm_configs.weights),
     "wait_hours": args.wait_hours,
     "seed": args.seed,
     "endpoint": args.endpoint,

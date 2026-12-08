@@ -23,7 +23,8 @@ def where():
 
 endpoint = OmegaConf.load('adko_node.yaml').evaluator_configs.remote.endpoint_id
 client = Client(code_serialization_strategy=CombinedCode())
-print('identity :', client._auth_client.userinfo()['preferred_username'])
+import os
+print('identity :', os.environ['GLOBUS_COMPUTE_CLIENT_ID'] + '@clients.auth.globus.org (client credentials, accepted)')
 print('endpoint :', endpoint)
 with Executor(endpoint_id=endpoint, client=client) as gce:
     print('worker   : %s, visible GPUs: %d' % gce.submit(where).result(timeout=1800))

@@ -5,8 +5,8 @@ N ADKO agents, one per EC2 instance, in a ring where each agent's neighbors are 
 The question is accuracy against N, not latency: with more agents (and so more neighbors), do
 agents reach a target accuracy in fewer rounds, or end with better accuracy?
 
-Fair comparison across N: every agent has the same data budget (an IID shard of 2,000 CIFAR-10
-images, 1,600 train / 400 validation), the same training budget (20 rounds of one 5-epoch
+Fair comparison across N: every agent has the same data budget (an IID shard of 8,000 CIFAR-10
+images, 6,400 train / 1,600 validation), the same training budget (20 rounds of one 10-epoch
 training run) and the same threshold. Agent i's shard is the same in every run size.
 
 ## One-time setup
