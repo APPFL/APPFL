@@ -93,6 +93,10 @@ communicator = GRPCPeerCommunicator(
     server_certificate_key=grpc_configs.get("server_certificate_key", None),
     root_certificate=grpc_configs.get("root_certificate", None),
     max_message_size=int(grpc_configs.get("max_message_size", 2 * 1024 * 1024)),
+    # How long to wait for a peer to come up, and for its tokens each round. A peer whose
+    # evaluation waits in an HPC queue can be silent for a long time.
+    connect_timeout=float(grpc_configs.get("connect_timeout", 3600)),
+    wait_timeout=float(grpc_configs.get("wait_timeout", 3600)),
     logger=agent.logger,
 )
 
