@@ -18,8 +18,8 @@ from torch.utils.data import Dataset
 
 from appfl.misc.data import (
     cache_per_process,
-    clear_process_cache,
     class_noniid_partition,
+    clear_process_cache,
     dirichlet_noniid_partition,
     iid_partition,
 )
