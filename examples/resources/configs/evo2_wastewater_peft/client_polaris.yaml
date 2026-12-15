@@ -28,7 +28,7 @@ train_configs:
 
 comm_configs:
   grpc_configs:
-    server_uri: "sci-f317ce0b-82c5-44df-bfc3-e03778bcf132-grpc.trac.appflx.link:443"
+    server_uri: "evo2-deploy-grpc.aws.appflx.link:443"
     max_message_size: 104857600
     use_ssl: True
     optimize_memory: True

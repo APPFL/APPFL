@@ -51,10 +51,7 @@ from torch.utils.data import Dataset, DataLoader
 
 # ── CONFIG: training hyperparameters and architecture constants ─────────────
 
-# Evo2 model name, must match the checkpoint. The FL clients set
-# evo2_7b_base (8K, MLP 11008) in their yaml to match the LLNL Savanna
-# checkpoint; evo2_7b is the 1M context model (MLP 11264).
-DEFAULT_MODEL_NAME = "evo2_7b"
+DEFAULT_MODEL_NAME = "evo2_7b"  # must match the checkpoint; FL clients use evo2_7b_base
 
 CHUNK_SIZE = 8192
 BATCH_SIZE = 4  # 4 sequences in parallel (~12-15 GB/GPU, safe on 40GB A100)
@@ -436,6 +433,19 @@ def inject_lora(model: nn.Module, method: str) -> Tuple[nn.Module, int]:
     return model, trainable
 
 
+def freeze_base(model: nn.Module):
+    """Leave only the LoRA / IA3 adapter parameters trainable."""
+    base = model.model if hasattr(model, "model") else model
+    for param in base.parameters():
+        param.requires_grad = False
+    for module in base.modules():
+        if isinstance(module, LoRALinear):
+            module.lora_A.weight.requires_grad = True
+            module.lora_B.weight.requires_grad = True
+        elif isinstance(module, IA3Linear):
+            module.scale.requires_grad = True
+
+
 def apply_merged_adapter(model: nn.Module, merged_path: Path, method: str):
     """Load a FedAvg-merged adapter into an already-injected model."""
     pkg = torch.load(merged_path, map_location="cpu")
@@ -617,11 +627,7 @@ def export_adapters(
 
 
 def load_evo2_model(model_path: Path, evo2_dir: Path, model_name: str = DEFAULT_MODEL_NAME):
-    """Load Evo2 7B and return (model, tokenizer). Caller must chdir first.
-
-    model_name picks the architecture config and must match the checkpoint
-    at model_path (evo2_7b_base -> 8K config, evo2_7b -> 1M config).
-    """
+    """Load Evo2 7B (model_name must match the checkpoint) and return (model, tokenizer)."""
     sys.path.insert(0, str(evo2_dir))
     os.chdir(evo2_dir / "evo2")
     from evo2 import Evo2
