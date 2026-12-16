@@ -35,8 +35,10 @@ class LightningCNN(pl.LightningModule):
         logits = self(x)
         loss = F.cross_entropy(logits, y)
         acc = (logits.argmax(dim=1) == y).float().mean()
-        self.log("train_loss", loss, on_step=False, on_epoch=True)
-        self.log("train_accuracy", acc, on_step=False, on_epoch=True)
+        # on_step=True: a sample point every `log_every_n_steps` steps (`train_loss_step`);
+        # on_epoch=True: the epoch mean (`train_loss_epoch`)
+        self.log("train_loss", loss, on_step=True, on_epoch=True)
+        self.log("train_accuracy", acc, on_step=True, on_epoch=True)
         return loss
 
     def validation_step(self, batch, batch_idx):

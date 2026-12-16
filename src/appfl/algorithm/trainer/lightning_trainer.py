@@ -1,36 +1,95 @@
+import os
 import time
 import logging
+from argparse import Namespace
 from typing import Any, Dict, Optional
 from omegaconf import DictConfig
 from torch.utils.data import Dataset, DataLoader
 from appfl.algorithm.trainer.base_trainer import BaseTrainer
+from appfl.logger.mlflow_logger import ClientMetricsLogger
 
 try:
     import lightning.pytorch as pl
-    from lightning.pytorch.loggers import MLFlowLogger
+    from lightning.pytorch.loggers import Logger
 except ImportError:  # standalone `pytorch_lightning` package
     import pytorch_lightning as pl
-    from pytorch_lightning.loggers import MLFlowLogger
+    from pytorch_lightning.loggers import Logger
 
 logging.getLogger("lightning.pytorch").setLevel(logging.WARNING)
 logging.getLogger("pytorch_lightning").setLevel(logging.WARNING)
 
 
-class _RoundMLFlowLogger(MLFlowLogger):
+class _RoundMetricsLogger(Logger):
     """
-    MLflow logger shared by all rounds of one client. A new `pl.Trainer` is
-    created every round, so Lightning's step counter restarts from zero; this
-    logger shifts each round's steps by the steps of all previous rounds.
+    Lightning logger shared by all rounds of one client; it forwards everything to a
+    `ClientMetricsLogger`. Every metric is plotted against one of two axes, which
+    continue across rounds:
+
+    - step-level metrics (logged with `on_step=True`, e.g. `train_loss_step`)
+      against the global step;
+    - epoch-level metrics (logged with `on_epoch=True`, e.g. `train_loss_epoch`,
+      `val_loss`, plus `pre_val_*` and `round`) against the global epoch, the number
+      of local epochs completed so far. In "step" mode, where a round need not
+      complete an epoch, the number of rounds is used instead.
+
+    A new `pl.Trainer` is created every round, so Lightning's step and epoch
+    counters restart from zero; this logger adds the steps and epochs of all
+    previous rounds.
     """
 
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
+    def __init__(self, metrics_logger: ClientMetricsLogger, count_epochs: bool):
+        super().__init__()
+        self.metrics_logger = metrics_logger
+        self.count_epochs = count_epochs
         self.step_offset = 0
+        self.epoch_offset = 0
+        self.pl_trainer = None  # the `pl.Trainer` of the current round
+
+    @property
+    def name(self) -> str:
+        return "appfl"
+
+    @property
+    def version(self) -> int:
+        return 0
+
+    def log_hyperparams(self, params, *args, **kwargs):
+        if isinstance(params, Namespace):
+            params = vars(params)
+        self.metrics_logger.log_params(dict(params))
 
     def log_metrics(self, metrics: Dict[str, float], step: Optional[int] = None):
-        if step is not None:
-            step += self.step_offset
-        super().log_metrics(metrics, step)
+        # Lightning adds the round-local epoch to every call; the epoch axis replaces it
+        metrics = {k: v for k, v in metrics.items() if k != "epoch"}
+        if not metrics:
+            return
+        if self._at_epoch_end():
+            epoch = self.epoch_offset + (
+                self.pl_trainer.current_epoch + 1 if self.count_epochs else 1
+            )
+            self.metrics_logger.log_step(metrics, epoch)
+        else:
+            self.metrics_logger.log_step(metrics, (step or 0) + self.step_offset)
+
+    def log_epoch_metrics(self, metrics: Dict[str, float]):
+        """Log metrics at the current global epoch (the epochs completed so far)."""
+        self.metrics_logger.log_step(metrics, self.epoch_offset)
+
+    def end_round(self, pl_trainer: "pl.Trainer"):
+        """Move both axes past the round `pl_trainer` has just trained."""
+        self.step_offset += pl_trainer.global_step
+        self.epoch_offset += pl_trainer.current_epoch if self.count_epochs else 1
+        self.pl_trainer = None
+
+    def _at_epoch_end(self) -> bool:
+        # Lightning sends step-level and epoch-level metrics in separate calls and
+        # marks the epoch-end ones by `_first_loop_iter is None` (Lightning 2.x).
+        # Without that attribute, everything falls back to the step axis.
+        connector = getattr(self.pl_trainer, "_logger_connector", None)
+        return getattr(connector, "_first_loop_iter", False) is None
+
+    def finalize(self, status: str):
+        self.metrics_logger.end_run("FINISHED" if status == "success" else "FAILED")
 
 
 class LightningTrainer(BaseTrainer):
@@ -46,8 +105,13 @@ class LightningTrainer(BaseTrainer):
         - `train_batch_size`, `val_batch_size`, `train_data_shuffle`, `num_workers`
         - `do_validation`: run the module's `validation_step` at the end of each local epoch
         - `do_pre_validation`: run the module's `validation_step` on the received global model before local training.
+        - `log_every_n_steps`: how often metrics logged with `on_step=True` are sent to the
+          logger (default 50, Lightning's default); set to 1 to log every step.
         - `mlflow_configs`: optional MLflow logging, with keys `enable_mlflow`,
           `tracking_uri`, `experiment_name` and `run_name` (defaults to the client id).
+          With `report_to_server: True`, the metrics are also sent to the server with
+          the model updates, buffered on disk under `outbox_dir` (default
+          `<logging_output_dirname>/mlflow_outbox`) until the server receives them.
     """
 
     def __init__(
@@ -94,17 +158,53 @@ class LightningTrainer(BaseTrainer):
         )
 
         mlflow_configs = self.train_configs.get("mlflow_configs", {})
-        self.mlflow_logger = (
-            _RoundMLFlowLogger(
-                experiment_name=mlflow_configs.get("experiment_name", "appfl"),
-                run_name=mlflow_configs.get("run_name", None)
-                or str(self.client_id or "appfl-client"),
-                tracking_uri=mlflow_configs.get("tracking_uri", None),
+        self.mlflow_logger = None
+        if mlflow_configs.get("enable_mlflow", False):
+            run_name = mlflow_configs.get("run_name", None) or str(
+                self.client_id or "appfl-client"
             )
-            if mlflow_configs.get("enable_mlflow", False)
+            outbox_dir = None
+            if mlflow_configs.get("report_to_server", False):
+                # One outbox per process: rows left over from an earlier run must
+                # not be sent to the server of a new experiment. The folder starts
+                # with the client id, which `appfl-mlflow-sync` uses as the prefix.
+                outbox_dir = os.path.join(
+                    mlflow_configs.get(
+                        "outbox_dir",
+                        os.path.join(
+                            self.train_configs.get(
+                                "logging_output_dirname", "./output"
+                            ),
+                            "mlflow_outbox",
+                        ),
+                    ),
+                    f"{self.client_id or run_name}_{time.strftime('%Y%m%d-%H%M%S')}",
+                )
+            self.mlflow_logger = _RoundMetricsLogger(
+                ClientMetricsLogger(
+                    experiment_name=mlflow_configs.get("experiment_name", "appfl"),
+                    run_name=run_name,
+                    tracking_uri=mlflow_configs.get("tracking_uri", None),
+                    outbox_dir=outbox_dir,
+                ),
+                count_epochs=self.train_configs.mode == "epoch",
+            )
+            if outbox_dir is not None and self.logger is not None:
+                self.logger.info(
+                    f"MLflow metrics not yet received by the server are kept in {outbox_dir}; "
+                    f"if any are missed, add them to the server run with "
+                    f"`appfl-mlflow-sync {outbox_dir} --tracking-uri <server store> --experiment-name <name>`"
+                )
+        self.metric_names = None
+
+    @property
+    def metrics_logger(self) -> Optional[ClientMetricsLogger]:
+        """The client's `ClientMetricsLogger`; `ClientAgent` sends its outbox to the server."""
+        return (
+            self.mlflow_logger.metrics_logger
+            if self.mlflow_logger is not None
             else None
         )
-        self.metric_names = None
 
     def train(self, **kwargs):
         if "round" in kwargs:
@@ -123,7 +223,7 @@ class LightningTrainer(BaseTrainer):
             pre_val_results = {f"pre_{k}": float(v) for k, v in results[0].items()}
             self.val_results.update(pre_val_results)
             if self.mlflow_logger is not None:
-                self.mlflow_logger.log_metrics(pre_val_results, step=0)
+                self.mlflow_logger.log_epoch_metrics(pre_val_results)
 
         if self.train_configs.mode == "epoch":
             budget = {"max_epochs": self.train_configs.num_local_epochs}
@@ -133,6 +233,8 @@ class LightningTrainer(BaseTrainer):
             logger=self.mlflow_logger if self.mlflow_logger is not None else False,
             **budget,
         )
+        if self.mlflow_logger is not None:
+            self.mlflow_logger.pl_trainer = trainer
         trainer.fit(
             model=self.model,
             train_dataloaders=self.train_dataloader,
@@ -143,14 +245,10 @@ class LightningTrainer(BaseTrainer):
             ),
         )
 
-        self.val_results.update(
-            {k: float(v) for k, v in trainer.callback_metrics.items()}
-        )
+        self.val_results.update(self._round_metrics(trainer.callback_metrics))
         if self.mlflow_logger is not None:
-            self.mlflow_logger.log_metrics(
-                {"round": self.round + 1}, step=trainer.global_step
-            )
-            self.mlflow_logger.step_offset += trainer.global_step
+            self.mlflow_logger.end_round(trainer)
+            self.mlflow_logger.log_epoch_metrics({"round": self.round + 1})
 
         # Log a row per round with every metric the module logged via `self.log`
         if self.metric_names is None:
@@ -181,11 +279,27 @@ class LightningTrainer(BaseTrainer):
             enable_progress_bar=False,
             enable_model_summary=False,
             num_sanity_val_steps=0,
+            log_every_n_steps=self.train_configs.get("log_every_n_steps", 50),
             default_root_dir=self.train_configs.get(
                 "logging_output_dirname", "./output"
             ),
             **kwargs,
         )
+
+    @staticmethod
+    def _round_metrics(callback_metrics) -> Dict[str, float]:
+        """
+        Turn `trainer.callback_metrics` into the per-round results sent to the server.
+        A metric logged with both `on_step=True` and `on_epoch=True` appears as
+        `<name>`, `<name>_step` and `<name>_epoch`; only `<name>` (the epoch value)
+        is kept, so step-level logging does not change the per-round results.
+        """
+        metrics = {k: float(v) for k, v in callback_metrics.items()}
+        for name in list(metrics):
+            for suffix in ("_step", "_epoch"):
+                if name.endswith(suffix) and name[: -len(suffix)] in metrics:
+                    del metrics[name]
+        return metrics
 
     def _sanity_check(self):
         assert self.train_configs.get("mode", None) in ["epoch", "step"], (

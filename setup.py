@@ -138,6 +138,7 @@ setuptools.setup(
             "appfl-install-compressor=appfl.compressor.install:install_compressor",
             "appfl-setup-ssl=appfl.comm.grpc.setup_ssl:setup_ssl",
             "appfl-install-skill=appfl.cli.install_skill:main",
+            "appfl-mlflow-sync=appfl.cli.mlflow_sync:main",
         ],
     },
 )
