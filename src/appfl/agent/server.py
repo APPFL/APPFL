@@ -99,7 +99,10 @@ class ServerAgent:
             Otherwise, return the `Future` object of the updated global model and optional metadata.
         """
         metric_rows = kwargs.pop("_mlflow_metrics", None)
-        if metric_rows is not None and getattr(self, "metrics_writer", None) is not None:
+        if (
+            metric_rows is not None
+            and getattr(self, "metrics_writer", None) is not None
+        ):
             self.metrics_writer.submit(client_id, metric_rows)
         if self.training_finished():
             global_model = self.scheduler.get_parameters(init_model=False)

@@ -200,7 +200,7 @@ def _writer(tmp_path, **kwargs):
 
 def test_server_writer_prefixes_metrics_with_the_client_id(tmp_path):
     client1 = _logger(tmp_path)
-    other =ClientMetricsLogger(
+    other = ClientMetricsLogger(
         tracking_uri=f"file:{tmp_path / 'mlruns'}",
         outbox_dir=str(tmp_path / "outbox2"),
     )

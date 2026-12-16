@@ -220,9 +220,7 @@ class MetricOutbox:
                 # Keep the next row off the line the crash cut short
                 with open(self._rows_path, "a") as f:
                     f.write("\n")
-        self.last_seq = max(
-            [self.acked_seq] + [row["seq"] for row in self._pending]
-        )
+        self.last_seq = max([self.acked_seq] + [row["seq"] for row in self._pending])
 
     def append(self, metrics: Dict[str, float], step: int, timestamp_ms: int):
         rows = []
@@ -392,7 +390,9 @@ class ServerMetricsWriter:
                 self.run_id = _create_run(client, self.experiment_name, self.run_name)
                 self._client = client
             for i in range(0, len(rows), _MAX_METRICS_PER_BATCH):
-                log_rows(self._client, self.run_id, rows[i : i + _MAX_METRICS_PER_BATCH])
+                log_rows(
+                    self._client, self.run_id, rows[i : i + _MAX_METRICS_PER_BATCH]
+                )
         except Exception as e:
             if not self._failing:
                 _log.warning(
@@ -436,7 +436,11 @@ def payload_rows(
         raise ValueError("columns of different lengths")
     tag = seq_tag(client_id, str(payload.get("source", "")))
     return [
-        (tag, int(seq), Metric(f"{client_id}_{keys[k]}", float(value), int(ts), int(step)))
+        (
+            tag,
+            int(seq),
+            Metric(f"{client_id}_{keys[k]}", float(value), int(ts), int(step)),
+        )
         for seq, k, step, value, ts in zip(*columns)
         if seq > after_seq
     ]

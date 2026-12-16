@@ -201,7 +201,9 @@ class LightningTrainer(BaseTrainer):
     def metrics_logger(self) -> Optional[ClientMetricsLogger]:
         """The client's `ClientMetricsLogger`; `ClientAgent` sends its outbox to the server."""
         return (
-            self.mlflow_logger.metrics_logger if self.mlflow_logger is not None else None
+            self.mlflow_logger.metrics_logger
+            if self.mlflow_logger is not None
+            else None
         )
 
     def train(self, **kwargs):

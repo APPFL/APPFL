@@ -62,7 +62,9 @@ def _server_agent(tmp_path):
 def _histories(tracking_uri, run_id, prefix=""):
     client = mlflow.tracking.MlflowClient(tracking_uri=tracking_uri)
     return {
-        key[len(prefix) :]: [(m.step, m.value) for m in client.get_metric_history(run_id, key)]
+        key[len(prefix) :]: [
+            (m.step, m.value) for m in client.get_metric_history(run_id, key)
+        ]
         for key in client.get_run(run_id).data.metrics
     }
 
@@ -72,7 +74,9 @@ def test_client_metrics_reach_the_server_run(tmp_path):
     for round in range(2):
         client.trainer.train(round=round)
         params, metadata = client.get_parameters()
-        global_model = server.global_update("Client1", params, blocking=True, **metadata)
+        global_model = server.global_update(
+            "Client1", params, blocking=True, **metadata
+        )
         client.load_parameters(global_model)
     server.clean_up()
 
