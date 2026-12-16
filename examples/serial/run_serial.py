@@ -89,3 +89,6 @@ while not server_agent.training_finished():
     # Load the new global model from the server
     for client_agent, new_global_model_future in zip(client_agents, new_global_models):
         client_agent.load_parameters(new_global_model_future.result())
+
+# Write any buffered MLflow metrics and end the server run
+server_agent.clean_up()

@@ -147,13 +147,68 @@ def test_mlflow_logs_all_rounds_into_one_run(tmp_path):
     assert len(runs) == 1
     assert runs[0].info.run_name == "Client1"
 
-    for name in ("train_loss", "pre_val_loss"):
-        history = client.get_metric_history(runs[0].info.run_id, name)
-        steps = [m.step for m in history]
-        assert len(steps) == 3
-        assert steps == sorted(steps) and len(set(steps)) == 3
-    # Pre-validation goes to pre_val_loss only, so val_loss has one point per round
-    assert len(client.get_metric_history(runs[0].info.run_id, "val_loss")) == 3
+    # Epoch-level metrics are plotted against the global epoch; pre-validation of
+    # round r sits at the epochs completed before it
+    run_id = runs[0].info.run_id
+    assert _steps(client, run_id, "train_loss") == [1, 2, 3]
+    assert _steps(client, run_id, "val_loss") == [1, 2, 3]
+    assert _steps(client, run_id, "pre_val_loss") == [0, 1, 2]
+    assert _steps(client, run_id, "round") == [1, 2, 3]
+
+
+def _steps(client, run_id, key):
+    return sorted(m.step for m in client.get_metric_history(run_id, key))
+
+
+def _mlflow_run(tmp_path, train_configs):
+    """Train 2 rounds of `StepLoggingModule` with MLflow on; return (client, run id)."""
+    mlflow = pytest.importorskip("mlflow")
+    tracking_uri = f"file:{tmp_path / 'mlruns'}"
+    trainer = _make_trainer(
+        {
+            "train_batch_size": 16,  # 64 samples: 4 steps per epoch
+            "log_every_n_steps": 1,
+            "do_validation": True,
+            "do_pre_validation": True,
+            "mlflow_configs": {
+                "enable_mlflow": True,
+                "tracking_uri": tracking_uri,
+                "experiment_name": "appfl-test",
+            },
+            **train_configs,
+        },
+        model_cls=StepLoggingModule,
+    )
+    for _ in range(2):
+        trainer.train()
+    client = mlflow.tracking.MlflowClient(tracking_uri=tracking_uri)
+    run_id = client.search_runs(
+        [client.get_experiment_by_name("appfl-test").experiment_id]
+    )[0].info.run_id
+    return client, run_id
+
+
+def test_mlflow_epoch_axis_counts_epochs_across_rounds(tmp_path):
+    client, run_id = _mlflow_run(tmp_path, {"mode": "epoch", "num_local_epochs": 2})
+
+    # 2 rounds x 2 epochs x 4 steps; Lightning counts steps from 0
+    assert _steps(client, run_id, "train_loss_step") == list(range(16))
+    assert _steps(client, run_id, "train_loss_epoch") == [1, 2, 3, 4]
+    assert _steps(client, run_id, "val_loss") == [1, 2, 3, 4]
+    assert _steps(client, run_id, "pre_val_loss") == [0, 2]
+    assert _steps(client, run_id, "round") == [2, 4]
+    # Lightning's round-local `epoch` is replaced by the epoch axis
+    assert "epoch" not in client.get_run(run_id).data.metrics
+
+
+def test_mlflow_epoch_axis_counts_rounds_in_step_mode(tmp_path):
+    client, run_id = _mlflow_run(tmp_path, {"mode": "step", "num_local_steps": 3})
+
+    assert _steps(client, run_id, "train_loss_step") == list(range(6))
+    assert _steps(client, run_id, "pre_val_loss") == [0, 1]
+    assert _steps(client, run_id, "round") == [1, 2]
+    for key in ("train_loss_epoch", "val_loss"):
+        assert set(_steps(client, run_id, key)) <= {1, 2}
 
 
 def test_mlflow_step_metrics_form_one_curve_across_rounds(tmp_path):
