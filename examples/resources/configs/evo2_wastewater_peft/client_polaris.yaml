@@ -10,7 +10,8 @@ train_configs:
   # Shared data/model/evo2 paths — same for every colleague running this
   # config on Polaris, regardless of where their own APPFL checkout lives.
   base_data: "/lus/grand/projects/GeomicVar/schunduru/evo2_metagenomics/db-forge-wastewater/data"
-  model_path: "/lus/grand/projects/GeomicVar/schunduru/evo2_metagenomics/models/evo2_7b/hub/models--arcinstitute--evo2_7b/snapshots/bda0089f92582d5baabf0f22d9fc85f3588f6b58/evo2_7b.pt"
+  model_name: "evo2_7b_base"
+  model_path: "/lus/grand/projects/GeomicVar/schunduru/evo2_metagenomics/models/evo2_7b_base/evo2_7b_base.pt"
   evo2_dir: "/lus/grand/projects/GeomicVar/schunduru/evo2_metagenomics/evo2"
   # Training hyperparameters
   num_local_steps: 1
@@ -27,7 +28,7 @@ train_configs:
 
 comm_configs:
   grpc_configs:
-    server_uri: "sci-f317ce0b-82c5-44df-bfc3-e03778bcf132-grpc.trac.appflx.link:443"
+    server_uri: "evo2-deploy-grpc.aws.appflx.link:443"
     max_message_size: 104857600
     use_ssl: True
     optimize_memory: True

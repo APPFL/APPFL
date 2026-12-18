@@ -2,39 +2,18 @@
 """
 peft_finetune.py
 
-DB-FORGE -- Phase 4: Federated PEFT Fine-tuning
 
-Runs local PEFT fine-tuning of Evo2 7B on a single site's wastewater
-metagenomics FASTA/FASTQ data. Called independently per site -- raw
-sequences never leave the site. Only adapter weights are exported for
-aggregation.
-
-Three additions over the original pilot run:
-  1. Held-out split    -- within-site samples excluded from training,
-                          evaluated locally after every round
-  2. Convergence stop  -- training stops when training loss delta falls
-                          below --min-delta for --patience rounds, instead
-                          of running a fixed number of rounds
-  3. Federated eval     -- after FedAvg the merged adapter is sent back
-                          and evaluated on held-out data locally; only
-                          scalar metrics (loss, PPL) cross site boundaries
-
-Supported PEFT methods (one script invocation can run several in
-sequence -- see --method below):
-  lora   -- low-rank matrix pairs on attention + MLP linear layers
-  qlora  -- 4-bit quantized base + LoRA adapters (75% less GPU memory)
-  ia3    -- learned element-wise rescaling vectors (26x smaller adapters)
 
 Target layers (attention blocks; indices are an Evo2-7B architecture
 property, the same regardless of site or data -- not CLI-configurable):
   inner_mha_cls.Wqkv     4096 -> 12288  (combined QKV projection)
   inner_mha_cls.out_proj 4096 -> 4096   (output projection)
-  mlp.l1                 4096 -> 11264  (MLP gate)
+  mlp.l1                 4096 -> 11264  (MLP gate; 11008 on evo2_7b_base)
   mlp.l2                 4096 -> 11264  (MLP up)
   mlp.l3                11264 -> 4096   (MLP down)
 
 IMPORTANT -- chunk size depends on your data's sequence length regime,
-and this script does NOT auto-detect it:
+
   --chunk-size       must match the actual sequence length regime of the
                       site being trained: 8192 for long assembled contigs,
                       150 (or your reads' actual length) for raw short
@@ -52,36 +31,7 @@ Configuring paths (environment-specific settings):
     --model-path /path/to/evo2_7b.pt    or  export DB_FORGE_MODEL_PATH=...
     --evo2-dir /path/to/evo2/repo       or  export DB_FORGE_EVO2_DIR=...
 
-Assumed environment (documentation only -- this script does not check for
-or set up the environment itself; see setup_polaris_environment.sh):
-    - GPU(s) required in practice (CPU will technically run but is
-      infeasible for a 7B model)
-    - PyTorch, and the Evo2 package importable from --evo2-dir
 
-Usage:
-  # Single method, run to convergence with held-out evaluation
-  python peft_finetune.py --site site_anl_1 --method qlora \\
-      --base-data /path/to/data --model-path /path/to/evo2_7b.pt \\
-      --evo2-dir /path/to/evo2
-
-  # Multiple methods in one invocation, run sequentially
-  python peft_finetune.py --site site_anl_1 --method lora qlora ... \\
-      --base-data /path/to/data --model-path /path/to/evo2_7b.pt --evo2-dir /path/to/evo2
-
-  # All three methods
-  python peft_finetune.py --site site_anl_1 --method all ...
-
-  # Cap rounds for testing
-  python peft_finetune.py --site site_anl_1 --method lora --max-rounds 5 ...
-
-
-  # Short-read site (raw Illumina reads, not assembled contigs)
-  python peft_finetune.py --site site_novel_1 --method qlora \\
-      --chunk-size 150 --eval-chunk-size 150 ...
-
-  # After FedAvg: evaluate merged adapter on held-out data
-  python peft_finetune.py --site site_anl_1 --method lora \\
-      --eval-only --merged-adapter path/to/merged.pt ...
 """
 
 import argparse
@@ -100,9 +50,8 @@ import torch.nn.functional as F
 from torch.utils.data import Dataset, DataLoader
 
 # ── CONFIG: training hyperparameters and architecture constants ─────────────
-# These are validated defaults / architecture properties, not
-# environment-specific paths -- all remain CLI-overridable where it makes
-# sense (chunk size, rank, lr, rounds, etc.) but keep their defaults here.
+
+DEFAULT_MODEL_NAME = "evo2_7b"  # must match the checkpoint; FL clients use evo2_7b_base
 
 CHUNK_SIZE = 8192
 BATCH_SIZE = 4  # 4 sequences in parallel (~12-15 GB/GPU, safe on 40GB A100)
@@ -128,7 +77,6 @@ ATTN_LAYER_IDXS = [3, 10, 17, 24, 31]
 
 EVAL_CHUNKS = 50  # chunks per eval round
 EVAL_CHUNK_SIZE = 8192  # default; override with --eval-chunk-size for
-# short-read sites -- see module docstring
 
 ALL_METHODS = ["lora", "qlora", "ia3"]
 # ─────────────────────────────────────────────────────────────────────────────
@@ -485,6 +433,19 @@ def inject_lora(model: nn.Module, method: str) -> Tuple[nn.Module, int]:
     return model, trainable
 
 
+def freeze_base(model: nn.Module):
+    """Leave only the LoRA / IA3 adapter parameters trainable."""
+    base = model.model if hasattr(model, "model") else model
+    for param in base.parameters():
+        param.requires_grad = False
+    for module in base.modules():
+        if isinstance(module, LoRALinear):
+            module.lora_A.weight.requires_grad = True
+            module.lora_B.weight.requires_grad = True
+        elif isinstance(module, IA3Linear):
+            module.scale.requires_grad = True
+
+
 def apply_merged_adapter(model: nn.Module, merged_path: Path, method: str):
     """Load a FedAvg-merged adapter into an already-injected model."""
     pkg = torch.load(merged_path, map_location="cpu")
@@ -665,13 +626,15 @@ def export_adapters(
 # ── MODEL LOADING ─────────────────────────────────────────────────────────────
 
 
-def load_evo2_model(model_path: Path, evo2_dir: Path):
-    """Load Evo2 7B and return (model, tokenizer). Caller must chdir first."""
+def load_evo2_model(
+    model_path: Path, evo2_dir: Path, model_name: str = DEFAULT_MODEL_NAME
+):
+    """Load Evo2 7B (model_name must match the checkpoint) and return (model, tokenizer)."""
     sys.path.insert(0, str(evo2_dir))
     os.chdir(evo2_dir / "evo2")
     from evo2 import Evo2
 
-    model = Evo2(model_name="evo2_7b", local_path=str(model_path))
+    model = Evo2(model_name=model_name, local_path=str(model_path))
     tokenizer = model.tokenizer
     # vortex's load_checkpoint calls to_bfloat16_except_pr_lc() inside
     # torch.inference_mode(), so p.data becomes an inference tensor for every
@@ -769,7 +732,7 @@ def run_one_method(
 
     # ── Load Evo2 ──────────────────────────────────────────────────────────
     print("\nLoading Evo2 7B ...")
-    evo2_model, tokenizer = load_evo2_model(model_path, evo2_dir)
+    evo2_model, tokenizer = load_evo2_model(model_path, evo2_dir, args.model_name)
 
     # ── Inject adapters ────────────────────────────────────────────────────
     print(f"\nInjecting {method.upper()} adapters ...")
@@ -1029,7 +992,13 @@ def main():
         "--model-path",
         type=str,
         default=None,
-        help="Path to evo2_7b.pt (overrides DB_FORGE_MODEL_PATH).",
+        help="Path to the Evo2 checkpoint .pt (overrides DB_FORGE_MODEL_PATH).",
+    )
+    ap.add_argument(
+        "--model-name",
+        type=str,
+        default=DEFAULT_MODEL_NAME,
+        help="Evo2 model name matching the checkpoint (default: %(default)s).",
     )
     ap.add_argument(
         "--evo2-dir",
