@@ -626,7 +626,9 @@ def export_adapters(
 # ── MODEL LOADING ─────────────────────────────────────────────────────────────
 
 
-def load_evo2_model(model_path: Path, evo2_dir: Path, model_name: str = DEFAULT_MODEL_NAME):
+def load_evo2_model(
+    model_path: Path, evo2_dir: Path, model_name: str = DEFAULT_MODEL_NAME
+):
     """Load Evo2 7B (model_name must match the checkpoint) and return (model, tokenizer)."""
     sys.path.insert(0, str(evo2_dir))
     os.chdir(evo2_dir / "evo2")

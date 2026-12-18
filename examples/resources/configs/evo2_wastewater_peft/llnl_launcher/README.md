@@ -6,9 +6,9 @@
 > machine (see each section).
 >
 > **GPU**: requires NVIDIA, compute capability >= 8.0 (Ampere or newer: A100,
-> H100, ...). flash-attn 2.x does not support older GPUs (e.g. V100). 
+> H100, ...). flash-attn 2.x does not support older GPUs (e.g. V100).
 >
-> **Scheduler**: assumes SLURM (`sbatch`/`salloc`). 
+> **Scheduler**: assumes SLURM (`sbatch`/`salloc`).
 ## Loading Modules
 
 Confirm real module names for your system (`module avail conda`,
