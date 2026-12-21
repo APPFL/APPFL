@@ -1,10 +1,12 @@
+import logging
 import os
 import time
-import logging
 from argparse import Namespace
-from typing import Any, Dict, Optional
+from typing import Any
+
 from omegaconf import DictConfig
-from torch.utils.data import Dataset, DataLoader
+from torch.utils.data import DataLoader, Dataset
+
 from appfl.algorithm.trainer.base_trainer import BaseTrainer
 from appfl.logger.mlflow_logger import ClientMetricsLogger
 
@@ -58,7 +60,7 @@ class _RoundMetricsLogger(Logger):
             params = vars(params)
         self.metrics_logger.log_params(dict(params))
 
-    def log_metrics(self, metrics: Dict[str, float], step: Optional[int] = None):
+    def log_metrics(self, metrics: dict[str, float], step: int | None = None):
         # Lightning adds the round-local epoch to every call; the epoch axis replaces it
         metrics = {k: v for k, v in metrics.items() if k != "epoch"}
         if not metrics:
@@ -71,7 +73,7 @@ class _RoundMetricsLogger(Logger):
         else:
             self.metrics_logger.log_step(metrics, (step or 0) + self.step_offset)
 
-    def log_epoch_metrics(self, metrics: Dict[str, float]):
+    def log_epoch_metrics(self, metrics: dict[str, float]):
         """Log metrics at the current global epoch (the epochs completed so far)."""
         self.metrics_logger.log_step(metrics, self.epoch_offset)
 
@@ -118,10 +120,10 @@ class LightningTrainer(BaseTrainer):
         self,
         model: "pl.LightningModule",
         train_dataset: Dataset,
-        val_dataset: Optional[Dataset] = None,
+        val_dataset: Dataset | None = None,
         train_configs: DictConfig = DictConfig({}),
-        logger: Optional[Any] = None,
-        client_id: Optional[str] = None,
+        logger: Any | None = None,
+        client_id: str | None = None,
         **kwargs,
     ):
         super().__init__(
@@ -198,7 +200,7 @@ class LightningTrainer(BaseTrainer):
         self.metric_names = None
 
     @property
-    def metrics_logger(self) -> Optional[ClientMetricsLogger]:
+    def metrics_logger(self) -> ClientMetricsLogger | None:
         """The client's `ClientMetricsLogger`; `ClientAgent` sends its outbox to the server."""
         return (
             self.mlflow_logger.metrics_logger
@@ -287,7 +289,7 @@ class LightningTrainer(BaseTrainer):
         )
 
     @staticmethod
-    def _round_metrics(callback_metrics) -> Dict[str, float]:
+    def _round_metrics(callback_metrics) -> dict[str, float]:
         """
         Turn `trainer.callback_metrics` into the per-round results sent to the server.
         A metric logged with both `on_step=True` and `on_epoch=True` appears as

@@ -3,10 +3,10 @@ import pytest
 mlflow = pytest.importorskip("mlflow")
 pytest.importorskip("lightning.pytorch")
 
-from appfl.agent import ClientAgent, ServerAgent  # noqa: E402
-from appfl.logger.mlflow_logger import ServerMetricsWriter  # noqa: E402
+from test_lightning_trainer import StepLoggingModule, _make_trainer
 
-from test_lightning_trainer import StepLoggingModule, _make_trainer  # noqa: E402
+from appfl.agent import ClientAgent, ServerAgent
+from appfl.logger.mlflow_logger import ServerMetricsWriter
 
 
 class _EchoScheduler:

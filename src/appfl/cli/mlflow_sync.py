@@ -23,11 +23,10 @@ Written rows are removed from the outbox.
 
 import argparse
 import os
-from typing import List, Optional
 
 from appfl.logger.mlflow_logger import (
-    MetricOutbox,
     _MAX_METRICS_PER_BATCH,
+    MetricOutbox,
     _create_run,
     _mlflow_client,
     log_rows,
@@ -36,7 +35,7 @@ from appfl.logger.mlflow_logger import (
 )
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="appfl-mlflow-sync",
         description="Write the metric rows left in client outboxes into the server's MLflow run.",
@@ -116,7 +115,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     return 0
 
 
-def _find_run(client, experiment_name: str, run_name: str) -> Optional[str]:
+def _find_run(client, experiment_name: str, run_name: str) -> str | None:
     experiment = client.get_experiment_by_name(experiment_name)
     if experiment is None:
         return None
