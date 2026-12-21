@@ -2,8 +2,8 @@ import pytest
 
 mlflow = pytest.importorskip("mlflow")
 
-from appfl.cli.mlflow_sync import main  # noqa: E402
-from appfl.logger.mlflow_logger import (  # noqa: E402
+from appfl.cli.mlflow_sync import main
+from appfl.logger.mlflow_logger import (
     ClientMetricsLogger,
     ServerMetricsWriter,
 )

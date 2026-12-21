@@ -23,7 +23,7 @@ import re
 import threading
 import time
 import uuid
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 _log = logging.getLogger(__name__)
 
@@ -48,9 +48,9 @@ class ClientMetricsLogger:
     def __init__(
         self,
         experiment_name: str = "appfl",
-        run_name: Optional[str] = None,
-        tracking_uri: Optional[str] = None,
-        outbox_dir: Optional[str] = None,
+        run_name: str | None = None,
+        tracking_uri: str | None = None,
+        outbox_dir: str | None = None,
         retry_after_s: float = 30.0,
     ):
         try:
@@ -63,22 +63,22 @@ class ClientMetricsLogger:
         self.run_name = run_name
         self.tracking_uri = tracking_uri
         self.retry_after_s = retry_after_s
-        self.run_id: Optional[str] = None
+        self.run_id: str | None = None
         self._client = None
         self._failing = {"local": False, "outbox": False}
         self._local_retry_at = 0.0
-        self.outbox: Optional[MetricOutbox] = None
+        self.outbox: MetricOutbox | None = None
         if outbox_dir is not None:
             self._guarded("outbox", self._open_outbox, outbox_dir)
 
-    def log_step(self, metrics: Dict[str, float], step: int) -> None:
+    def log_step(self, metrics: dict[str, float], step: int) -> None:
         """Write one step's metrics to the local run and to the outbox."""
         timestamp_ms = int(time.time() * 1000)
         self.log_step_local(metrics, step, timestamp_ms)
         self.log_step_server(metrics, step, timestamp_ms)
 
     def log_step_local(
-        self, metrics: Dict[str, float], step: int, timestamp_ms: Optional[int] = None
+        self, metrics: dict[str, float], step: int, timestamp_ms: int | None = None
     ) -> None:
         if time.monotonic() < self._local_retry_at:
             return
@@ -91,7 +91,7 @@ class ClientMetricsLogger:
         )
 
     def log_step_server(
-        self, metrics: Dict[str, float], step: int, timestamp_ms: Optional[int] = None
+        self, metrics: dict[str, float], step: int, timestamp_ms: int | None = None
     ) -> None:
         if self.outbox is not None:
             self._guarded(
@@ -102,7 +102,7 @@ class ClientMetricsLogger:
                 timestamp_ms or int(time.time() * 1000),
             )
 
-    def log_params(self, params: Dict[str, Any]) -> None:
+    def log_params(self, params: dict[str, Any]) -> None:
         if time.monotonic() >= self._local_retry_at:
             self._guarded("local", self._write_params, params)
 
@@ -113,7 +113,7 @@ class ClientMetricsLogger:
                 "local", lambda: self._client.set_terminated(self.run_id, status)
             )
 
-    def pending_rows(self, max_rows: Optional[int] = None) -> Optional[Dict[str, Any]]:
+    def pending_rows(self, max_rows: int | None = None) -> dict[str, Any] | None:
         """
         Rows not yet acknowledged by the server, oldest first, in columnar form:
         `{"source", "seq_end", "keys", "seq", "k", "step", "value", "ts"}` where
@@ -160,7 +160,7 @@ class ClientMetricsLogger:
             self._client = client
         return self._client
 
-    def _write_local(self, metrics: Dict[str, float], step: int, timestamp_ms: int):
+    def _write_local(self, metrics: dict[str, float], step: int, timestamp_ms: int):
         from mlflow.entities import Metric
 
         client = self._ensure_run()
@@ -171,7 +171,7 @@ class ClientMetricsLogger:
         for i in range(0, len(rows), _MAX_METRICS_PER_BATCH):
             client.log_batch(self.run_id, metrics=rows[i : i + _MAX_METRICS_PER_BATCH])
 
-    def _write_params(self, params: Dict[str, Any]):
+    def _write_params(self, params: dict[str, Any]):
         from mlflow.entities import Param
 
         client = self._ensure_run()
@@ -205,7 +205,7 @@ class MetricOutbox:
         if os.path.exists(self._acked_path):
             with open(self._acked_path) as f:
                 self.acked_seq = int(f.read().strip() or 0)
-        self._pending: List[Dict[str, Any]] = []
+        self._pending: list[dict[str, Any]] = []
         if os.path.exists(self._rows_path):
             with open(self._rows_path) as f:
                 content = f.read()
@@ -222,7 +222,7 @@ class MetricOutbox:
                     f.write("\n")
         self.last_seq = max([self.acked_seq] + [row["seq"] for row in self._pending])
 
-    def append(self, metrics: Dict[str, float], step: int, timestamp_ms: int):
+    def append(self, metrics: dict[str, float], step: int, timestamp_ms: int):
         rows = []
         for key, value in metrics.items():
             self.last_seq += 1
@@ -239,7 +239,7 @@ class MetricOutbox:
             f.write("".join(json.dumps(row) + "\n" for row in rows))
         self._pending.extend(rows)
 
-    def pending(self, max_rows: Optional[int] = None) -> Optional[Dict[str, Any]]:
+    def pending(self, max_rows: int | None = None) -> dict[str, Any] | None:
         rows = self._pending if max_rows is None else self._pending[:max_rows]
         if not rows:
             return None
@@ -293,8 +293,8 @@ class ServerMetricsWriter:
     def __init__(
         self,
         experiment_name: str = "appfl",
-        run_name: Optional[str] = None,
-        tracking_uri: Optional[str] = None,
+        run_name: str | None = None,
+        tracking_uri: str | None = None,
         retry_after_s: float = 30.0,
         max_buffered_rows: int = 1_000_000,
     ):
@@ -309,13 +309,13 @@ class ServerMetricsWriter:
         self.tracking_uri = tracking_uri
         self.retry_after_s = retry_after_s
         self.max_buffered_rows = max_buffered_rows
-        self.run_id: Optional[str] = None
+        self.run_id: str | None = None
         self._client = None
         self._failing = False
         self._lock = threading.Lock()
-        self._buffer: List[Any] = []
+        self._buffer: list[Any] = []
         # Highest seq received per (client id, outbox source)
-        self._received_seq: Dict[Any, int] = {}
+        self._received_seq: dict[Any, int] = {}
         self._wake = threading.Event()
         self._closing = threading.Event()
         self._thread = threading.Thread(
@@ -323,7 +323,7 @@ class ServerMetricsWriter:
         )
         self._thread.start()
 
-    def submit(self, client_id: Any, payload: Dict[str, Any]) -> None:
+    def submit(self, client_id: Any, payload: dict[str, Any]) -> None:
         """Queue one client's rows for writing; never raises."""
         client_id = str(client_id)
         try:
@@ -381,7 +381,7 @@ class ServerMetricsWriter:
             except Exception:
                 pass
 
-    def _write(self, rows: List[Any]) -> List[Any]:
+    def _write(self, rows: list[Any]) -> list[Any]:
         """Write `rows` in batches; return the rows not written."""
         i = 0
         try:
@@ -422,8 +422,8 @@ def seq_tag(client_id: str, source: str) -> str:
 
 
 def payload_rows(
-    client_id: str, payload: Dict[str, Any], after_seq: int = 0
-) -> List[Tuple[str, int, Any]]:
+    client_id: str, payload: dict[str, Any], after_seq: int = 0
+) -> list[tuple[str, int, Any]]:
     """
     The rows of a `ClientMetricsLogger.pending_rows` payload with `seq > after_seq`,
     as `(seq tag, seq, Metric)` with the metric named `<client_id>_<key>`.
@@ -446,14 +446,14 @@ def payload_rows(
     ]
 
 
-def log_rows(client, run_id: str, rows: List[Tuple[str, int, Any]]) -> None:
+def log_rows(client, run_id: str, rows: list[tuple[str, int, Any]]) -> None:
     """
     Write at most `_MAX_METRICS_PER_BATCH` rows from `payload_rows` and advance
     the seq tag of each outbox they come from.
     """
     from mlflow.entities import RunTag
 
-    written: Dict[str, int] = {}
+    written: dict[str, int] = {}
     for tag, seq, _ in rows:
         written[tag] = max(written.get(tag, 0), seq)
     tags = [RunTag(tag, str(seq)) for tag, seq in written.items()]
@@ -466,7 +466,7 @@ def log_rows(client, run_id: str, rows: List[Tuple[str, int, Any]]) -> None:
         client.log_batch(run_id, tags=tags[i : i + _MAX_TAGS_PER_BATCH])
 
 
-def _mlflow_client(tracking_uri: Optional[str]):
+def _mlflow_client(tracking_uri: str | None):
     from mlflow.tracking import MlflowClient
 
     if tracking_uri and tracking_uri.startswith("sqlite:///"):
@@ -477,7 +477,7 @@ def _mlflow_client(tracking_uri: Optional[str]):
     return MlflowClient(tracking_uri=tracking_uri)
 
 
-def _create_run(client, experiment_name: str, run_name: Optional[str]) -> str:
+def _create_run(client, experiment_name: str, run_name: str | None) -> str:
     """Create a run in `experiment_name` (created if missing) and return its id."""
     experiment = client.get_experiment_by_name(experiment_name)
     if experiment is not None:
@@ -502,7 +502,7 @@ def _atomic_write(path: str, text: str):
     os.replace(tmp_path, path)
 
 
-def _flatten(params: Dict[str, Any], prefix: str = "") -> Dict[str, Any]:
+def _flatten(params: dict[str, Any], prefix: str = "") -> dict[str, Any]:
     flat = {}
     for key, value in params.items():
         name = f"{prefix}{key}"

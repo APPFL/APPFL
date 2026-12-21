@@ -1,9 +1,11 @@
 import gc
+from typing import Any
+
 import torch
 from omegaconf import DictConfig
+
 from appfl.algorithm.aggregator import FedAvgAggregator
-from typing import Any, Optional
-from appfl.misc.memory_utils import safe_inplace_operation, optimize_memory_cleanup
+from appfl.misc.memory_utils import optimize_memory_cleanup, safe_inplace_operation
 
 
 class FedAdamAggregator(FedAvgAggregator):
@@ -21,9 +23,9 @@ class FedAdamAggregator(FedAvgAggregator):
 
     def __init__(
         self,
-        model: Optional[torch.nn.Module] = None,
+        model: torch.nn.Module | None = None,
         aggregator_configs: DictConfig = DictConfig({}),
-        logger: Optional[Any] = None,
+        logger: Any | None = None,
     ):
         super().__init__(model, aggregator_configs, logger)
         self.m_vector = {}

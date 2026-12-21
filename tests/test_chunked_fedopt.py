@@ -15,7 +15,6 @@ from appfl.algorithm.aggregator import (
 )
 from appfl.misc.memory_utils import split_state_dict_by_size
 
-
 AGGREGATORS = [
     FedAvgAggregator,
     FedAvgMAggregator,
