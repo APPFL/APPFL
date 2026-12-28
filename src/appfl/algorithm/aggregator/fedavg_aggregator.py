@@ -287,18 +287,9 @@ class FedAvgAggregator(BaseAggregator):
                             self.global_state[name], "add", self.step[name]
                         )
                     else:
-                        param_sum = torch.zeros_like(self.global_state[name])
-                        # Efficiently sum parameters with dtype checking
-                        for _, model in local_models.items():
-                            param_sum = safe_inplace_operation(
-                                param_sum, "add", model[name]
-                            )
-
-                        # Safe division with dtype handling
-                        self.global_state[name] = safe_inplace_operation(
-                            param_sum, "div", len(local_models)
+                        self.global_state[name] = self._average_buffer(
+                            local_models, name
                         )
-                        optimize_memory_cleanup(param_sum, force_gc=False)
 
             optimize_memory_cleanup(force_gc=True)
             self.step.clear()
@@ -308,13 +299,7 @@ class FedAvgAggregator(BaseAggregator):
                 if name in self.step:
                     self.global_state[name] = self.global_state[name] + self.step[name]
                 else:
-                    param_sum = torch.zeros_like(self.global_state[name])
-                    for _, model in local_models.items():
-                        param_sum += model[name]
-                    # make sure global state have the same type as the local model
-                    self.global_state[name] = torch.div(
-                        param_sum, len(local_models)
-                    ).type(param_sum.dtype)
+                    self.global_state[name] = self._average_buffer(local_models, name)
 
         if self.model is not None:
             self.model.load_state_dict(self.global_state, strict=False)
@@ -323,6 +308,24 @@ class FedAvgAggregator(BaseAggregator):
             return clone_state_dict_optimized(self.global_state)
         else:
             return {k: v.clone() for k, v in self.global_state.items()}
+
+    def _average_buffer(self, local_models: Dict, name: str) -> torch.Tensor:
+        """Average buffers equally, regardless of the client sample sizes."""
+        buffer = self.global_state[name]
+        # Widen small integers before summing so even two clients cannot
+        # overflow a byte counter. Boolean addition already acts as logical OR.
+        dtype = buffer.dtype
+        if dtype in (torch.uint8, torch.int8, torch.int16, torch.int32):
+            dtype = torch.int64
+        total = torch.zeros_like(buffer, dtype=dtype)
+        for model in local_models.values():
+            total.add_(model[name])
+
+        if dtype == torch.bool:
+            return total
+        if dtype == torch.int64:
+            return total.div_(len(local_models), rounding_mode="trunc").to(buffer.dtype)
+        return total.div_(len(local_models))
 
     def _get_client_weights(
         self, local_models: Dict[Union[str, int], Union[Dict, OrderedDict]]
@@ -442,13 +445,7 @@ class FedAvgAggregator(BaseAggregator):
                         self.global_state[key], "add", self.step[key]
                     )
                 else:
-                    param_sum = torch.zeros_like(self.global_state[key])
-                    for model in local_models.values():
-                        param_sum = safe_inplace_operation(param_sum, "add", model[key])
-                    self.global_state[key] = safe_inplace_operation(
-                        param_sum, "div", len(local_models)
-                    )
-                    optimize_memory_cleanup(param_sum, force_gc=False)
+                    self.global_state[key] = self._average_buffer(local_models, key)
 
         optimize_memory_cleanup(force_gc=True)
         self.step.clear()
