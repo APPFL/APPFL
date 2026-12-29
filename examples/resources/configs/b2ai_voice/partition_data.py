@@ -98,7 +98,8 @@ else:
         pid = rec.participant_id
         if pid not in pid_to_label:
             continue
-        spec = np.asarray(rec.spectrogram, dtype=np.float32)  # (201, N)
+        # PyArrow can return a 1D object array of frequency rows.
+        spec = np.stack(rec.spectrogram).astype(np.float32, copy=False)  # (201, N)
         pooled = np.concatenate([spec.mean(axis=1), spec.std(axis=1)])  # (402,)
         features.append(pooled)
         labels.append(pid_to_label[pid])
