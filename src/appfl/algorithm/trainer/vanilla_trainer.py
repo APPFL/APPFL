@@ -118,6 +118,7 @@ class VanillaTrainer(BaseTrainer):
             be fractional to place several points inside a single round, e.g. one per
             local epoch.
         """
+        metrics = {key: value for key, value in metrics.items() if value is not None}
         wandb.log({**metrics, self._WANDB_STEP_METRIC: round_value})
 
     def train(self, **kwargs):
@@ -223,6 +224,9 @@ class VanillaTrainer(BaseTrainer):
                         self.round,
                     )
 
+        # Pre-validation describes the incoming model, not the local update.
+        val_loss, val_accuracy = None, None
+
         # Start training
         optim_module = importlib.import_module("torch.optim")
         assert hasattr(optim_module, self.train_configs.optim), (
@@ -310,8 +314,8 @@ class VanillaTrainer(BaseTrainer):
                             per_epoch_time,
                             train_loss,
                             train_accuracy,
-                            val_loss,
-                            val_accuracy,
+                            val_loss if do_validation else " ",
+                            val_accuracy if do_validation else " ",
                         ]
                     )
                 )
@@ -402,8 +406,8 @@ class VanillaTrainer(BaseTrainer):
                         per_step_time,
                         train_loss,
                         train_accuracy,
-                        val_loss,
-                        val_accuracy,
+                        val_loss if do_validation else " ",
+                        val_accuracy if do_validation else " ",
                     ]
                 )
             )
