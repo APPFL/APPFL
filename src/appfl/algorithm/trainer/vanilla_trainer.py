@@ -355,7 +355,8 @@ class VanillaTrainer(BaseTrainer):
                     train_loss += loss
                     target_true.append(label)
                     target_pred.append(pred)
-            train_loss /= len(self.train_dataloader)
+            # One loss per processed batch, even when a round spans part of an epoch.
+            train_loss /= len(target_true)
             target_true, target_pred = (
                 np.concatenate(target_true),
                 np.concatenate(target_pred),
