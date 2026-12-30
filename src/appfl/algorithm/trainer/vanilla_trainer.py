@@ -17,6 +17,7 @@ from appfl.privacy import (
 from appfl.algorithm.trainer.base_trainer import BaseTrainer
 from appfl.misc.utils import parse_device_str, apply_model_device
 from appfl.misc.memory_utils import (
+    clone_state_dict_optimized,
     extract_model_state_optimized,
     safe_inplace_operation,
     optimize_memory_cleanup,
@@ -146,7 +147,10 @@ class VanillaTrainer(BaseTrainer):
         send_gradient = self.train_configs.get("send_gradient", False)
         use_secure_agg = self.train_configs.get("use_secure_agg", False)
         if send_gradient or use_secure_agg:
-            if self.optimize_memory:
+            if use_secure_agg and self.optimize_memory:
+                # The delta below uses every state_dict key, including tied weights.
+                self.model_prev = clone_state_dict_optimized(self.model.state_dict())
+            elif self.optimize_memory:
                 self.model_prev = extract_model_state_optimized(
                     self.model, include_buffers=True, cpu_transfer=False
                 )

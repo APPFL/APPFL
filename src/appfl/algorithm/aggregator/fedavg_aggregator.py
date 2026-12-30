@@ -197,12 +197,21 @@ class FedAvgAggregator(BaseAggregator):
             aggregated_state = SecureAggregator.unflatten_to_state_dict(
                 weighted_sum, shapes, device
             )
-            # Initialize or update global_state
             if self.global_state is None:
-                self.global_state = {
-                    name: tensor.detach().clone()
-                    for name, tensor in aggregated_state.items()
-                }
+                # Clients send local minus initial weights, including in round one.
+                initial = self.model.state_dict() if self.model is not None else {}
+                first_state = {}
+                for name, delta in aggregated_state.items():
+                    if name not in initial:
+                        first_state[name] = delta.detach().clone()
+                        continue
+                    # Addition must not broadcast an incompatible update.
+                    if initial[name].shape != delta.shape:
+                        raise RuntimeError(
+                            f"size mismatch for {name}: expected {initial[name].shape}, got {delta.shape}"
+                        )
+                    first_state[name] = initial[name].to(delta.device) + delta
+                self.global_state = first_state
             else:
                 if self.optimize_memory:
                     with torch.no_grad():
