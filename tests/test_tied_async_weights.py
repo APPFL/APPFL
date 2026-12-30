@@ -63,3 +63,33 @@ def test_tied_async_weights(
         assert model.output.item() == weight
         assert model.counter.item() == counter
         assert upload["embedding"].item() == value
+
+
+@pytest.mark.parametrize(
+    "aggregator_cls, expected", [(FedAsyncAggregator, 8), (FedBuffAggregator, 6)]
+)
+def test_shared_batch_norm_buffers(aggregator_cls, expected):
+    model = torch.nn.Module()
+    model.left = model.right = torch.nn.BatchNorm1d(2)
+    server = aggregator_cls(
+        model=model,
+        aggregator_configs=OmegaConf.create(dict(K=2, num_clients=2)),
+    )
+
+    for client, value in enumerate([4, 8]):
+        upload = {k: v.clone() for k, v in model.state_dict().items()}
+        if client == 1:
+            # A compact snapshot contains the shared layer only once.
+            upload = {k: v for k, v in upload.items() if k.startswith("left.")}
+        for name, tensor in upload.items():
+            if name.endswith(("running_mean", "num_batches_tracked")):
+                tensor.fill_(value)
+        result = server.aggregate(client, upload)
+
+    assert "right.running_mean" not in upload
+    for side in ("left", "right"):
+        torch.testing.assert_close(
+            result[f"{side}.running_mean"], torch.full((2,), float(expected))
+        )
+        assert result[f"{side}.num_batches_tracked"].item() == expected
+    torch.testing.assert_close(model.left.running_mean, result["left.running_mean"])

@@ -47,6 +47,19 @@ class FedAsyncAggregator(BaseAggregator):
                 self.named_parameters.add(name)
                 names.setdefault(param, []).append(name)
             self._tied_names = [group for group in names.values() if len(group) > 1]
+
+            # A shared layer can also have multiple names for a running
+            # statistic. Only persistent buffers belong to the model state.
+            buffers = {}
+            for name, buf in self.model.named_buffers(remove_duplicate=False):
+                buffers.setdefault(buf, []).append(name)
+            shared = [group for group in buffers.values() if len(group) > 1]
+            if shared:
+                keys = self.model.state_dict().keys()
+                for group in shared:
+                    persistent = [name for name in group if name in keys]
+                    if len(persistent) > 1:
+                        self._tied_names.append(persistent)
         else:
             self.named_parameters = None
 
@@ -110,8 +123,8 @@ class FedAsyncAggregator(BaseAggregator):
         else:
             return {k: v.clone() for k, v in self.global_state.items()}
 
-    def _with_tied_weights(self, local_model):
-        """A client may send just one name for a shared parameter."""
+    def _with_tied_state(self, local_model):
+        """A client may send just one name for a shared parameter or buffer."""
         missing = {}
         for group in self._tied_names:
             source = next((name for name in group if name in local_model), None)
@@ -174,10 +187,10 @@ class FedAsyncAggregator(BaseAggregator):
                 # Give each extra name a separate target for the in-place add.
                 for group in self._tied_names:
                     for name in group[1:]:
-                        if name in self.global_state:
+                        if name in self.named_parameters and name in self.global_state:
                             self.global_state[name] = self.global_state[name].clone()
 
-        local_model = self._with_tied_weights(local_model)
+        local_model = self._with_tied_state(local_model)
         self.compute_steps(client_id, local_model)
 
         # Memory optimization: Use efficient operations for state updates
