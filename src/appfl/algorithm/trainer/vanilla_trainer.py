@@ -637,7 +637,7 @@ class VanillaTrainer(BaseTrainer):
         """
         if not hasattr(self, "named_parameters"):
             self.named_parameters = set()
-            for name, _ in self.model.named_parameters():
+            for name, _ in self.model.named_parameters(remove_duplicate=False):
                 self.named_parameters.add(name)
 
         if self.optimize_memory:

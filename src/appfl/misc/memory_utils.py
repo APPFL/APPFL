@@ -44,7 +44,7 @@ def extract_model_state_optimized(
 
     Args:
         model: PyTorch model
-        include_buffers: Whether to include named buffers (default: True)
+        include_buffers: Whether to include persistent buffers (default: True)
         cpu_transfer: Whether to transfer tensors to CPU (default: False)
 
     Returns:
@@ -52,17 +52,19 @@ def extract_model_state_optimized(
     """
     state = {}
     with torch.no_grad():
-        # Extract parameters
-        for name, param in model.named_parameters():
+        # Full snapshots need every state_dict name, even for tied weights.
+        # Keep the parameter-only iterator deduplicated.
+        for name, param in model.named_parameters(remove_duplicate=not include_buffers):
             tensor = param.clone().detach()
             if cpu_transfer and tensor.device.type != "cpu":
                 tensor = tensor.cpu()
             state[name] = tensor
 
-        # Extract buffers if requested
         if include_buffers:
-            for name, buffer in model.named_buffers():
-                if buffer is not None:
+            # named_buffers() also lists temporary buffers excluded from state_dict().
+            state_keys = set(model.state_dict())
+            for name, buffer in model.named_buffers(remove_duplicate=False):
+                if buffer is not None and name in state_keys:
                     tensor = buffer.clone().detach()
                     if cpu_transfer and tensor.device.type != "cpu":
                         tensor = tensor.cpu()
