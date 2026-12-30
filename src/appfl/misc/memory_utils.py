@@ -52,8 +52,9 @@ def extract_model_state_optimized(
     """
     state = {}
     with torch.no_grad():
-        # Extract parameters
-        for name, param in model.named_parameters():
+        # Full snapshots need every state_dict name, even for tied weights.
+        # Keep the parameter-only iterator deduplicated.
+        for name, param in model.named_parameters(remove_duplicate=not include_buffers):
             tensor = param.clone().detach()
             if cpu_transfer and tensor.device.type != "cpu":
                 tensor = tensor.cpu()
