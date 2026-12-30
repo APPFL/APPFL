@@ -98,6 +98,58 @@ def assert_optimizer_equal(actual, expected):
             assert_state_equal(getattr(actual, name), getattr(expected, name))
 
 
+@pytest.mark.parametrize("with_total", [False, True])
+def test_partial_upload_does_not_carry_tied_weights_into_next_round(with_total):
+    model = BufferedModel()
+    model.tied = model.weight
+    server = FedAdamAggregator(model=model, aggregator_configs=config(True, "equal"))
+
+    def upload(name, value):
+        return server.aggregate(
+            {"a": {name: value}},
+            _chunk_idx={"a": 0},
+            _chunk_keys={"a": [name]},
+            **({"_total_chunks": {"a": 1}} if with_total else {}),
+        )
+
+    upload("weight", torch.full_like(model.weight, 2.0))
+    assert set(server.get_parameters()) == {"weight"}
+    # The newly received name starts from the current weight, with a zero step.
+    current = model.weight.detach().clone()
+    torch.testing.assert_close(upload("tied", current.clone())["tied"], current)
+
+
+@pytest.mark.parametrize("kind", AGGREGATORS)
+@pytest.mark.parametrize("optimize_memory", [False, True])
+def test_tied_weights_use_the_same_step_across_chunks(kind, optimize_memory):
+    model = BufferedModel()
+    model.tied = model.weight
+
+    def make_server():
+        server = kind(
+            model=copy.deepcopy(model),
+            aggregator_configs=config(optimize_memory, "sample_size"),
+        )
+        server.set_client_sample_size("a", 1)
+        server.set_client_sample_size("b", 3)
+        return server
+
+    full = make_server()
+    chunked = make_server()
+    reference = make_aggregator(kind, optimize_memory, "sample_size")
+    for round_idx in range(2):
+        models = local_models(round_idx)
+        expected = reference.aggregate(copy.deepcopy(models))
+        for state in models.values():
+            state["tied"] = state["weight"]
+        expected["tied"] = expected["weight"]
+
+        assert_state_equal(full.aggregate(copy.deepcopy(models)), expected)
+        assert_state_equal(aggregate_chunks(chunked, models, 8), expected)
+        assert_state_equal(chunked.model.state_dict(), expected)
+        assert_optimizer_equal(chunked, full)
+
+
 @pytest.mark.parametrize("kind", AGGREGATORS)
 @pytest.mark.parametrize("optimize_memory", [False, True])
 @pytest.mark.parametrize("weighting", ["equal", "sample_size"])

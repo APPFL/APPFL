@@ -46,10 +46,18 @@ class FedAvgAggregator(BaseAggregator):
         # Check for optimize_memory in aggregator_configs, default to True
         self.optimize_memory = getattr(aggregator_configs, "optimize_memory", True)
 
+        self._tied_names = {}
+        self._pending_aliases = {}
         if self.model is not None:
+            # state_dict() includes every name of a tied parameter.
             self.named_parameters = set()
-            for name, _ in self.model.named_parameters():
+            names = {}
+            for name, param in self.model.named_parameters(remove_duplicate=False):
                 self.named_parameters.add(name)
+                names.setdefault(param, []).append(name)
+            for aliases in names.values():
+                if len(aliases) > 1:
+                    self._tied_names.update(dict.fromkeys(aliases, aliases))
         else:
             self.named_parameters = None
 
@@ -419,6 +427,11 @@ class FedAvgAggregator(BaseAggregator):
         chunk_keys_dict = kwargs["_chunk_keys"]
         chunk_keys = list(chunk_keys_dict.values())[0]  # Get from first client
 
+        # Some callers omit the total number of chunks. A new round must
+        # never reuse a snapshot left by a partial upload in the last one.
+        if self._pending_aliases and next(iter(kwargs["_chunk_idx"].values())) == 0:
+            self._pending_aliases.clear()
+
         # Initialize global state for chunk if needed
         if self.global_state is None:
             self.global_state = {}
@@ -428,8 +441,24 @@ class FedAvgAggregator(BaseAggregator):
             model_state = self.model.state_dict() if self.model is not None else {}
             for key in chunk_keys:
                 if key not in self.global_state and key in first_model:
+                    if key in self._pending_aliases:
+                        self.global_state[key] = self._pending_aliases.pop(key)
+                        continue
                     initial = model_state.get(key, first_model[key])
                     self.global_state[key] = initial.detach().clone()
+
+                    # Loading this chunk changes the model. Later aliases must
+                    # start from the same pre-update value, including for FedOpt.
+                    for alias in self._tied_names.get(key, ()):
+                        if alias not in self.global_state:
+                            self._pending_aliases[alias] = initial.detach().clone()
+
+        # A partial upload may omit some aliases entirely.
+        if self._pending_aliases and "_total_chunks" in kwargs:
+            idx = next(iter(kwargs["_chunk_idx"].values()))
+            total = next(iter(kwargs["_total_chunks"].values()))
+            if idx == total - 1:
+                self._pending_aliases.clear()
 
         # Compute and apply aggregation for chunk
         self._compute_chunk_steps(local_models, chunk_keys)
