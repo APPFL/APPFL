@@ -24,6 +24,11 @@ def get_b2ai_voice(client_id: int, dataset_path: str, **kwargs):
     Returns:
         (train_dataset, val_dataset) as appfl.misc.data.Dataset objects
     """
+    if str(client_id) == "4":
+        raise ValueError(
+            "client_4 is reserved for validation. Use client_id 0 through 3 for training."
+        )
+
     # Load training data for this client (all recordings used for training)
     train_path = os.path.join(dataset_path, f"client_{client_id}", "data.npz")
     train_cache = np.load(train_path)
