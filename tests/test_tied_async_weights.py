@@ -13,6 +13,7 @@ def _model(weight, counter):
     return model
 
 
+@pytest.mark.parametrize("compact_client", [None, 0, 1])
 @pytest.mark.parametrize("optimize_memory", [False, True])
 @pytest.mark.parametrize("gradient_based", [False, True])
 @pytest.mark.parametrize(
@@ -24,7 +25,9 @@ def _model(weight, counter):
         (FedBuffAggregator, [(2.0, 0), (5.0, 6)]),
     ],
 )
-def test_tied_async_weights(aggregator_cls, expected, gradient_based, optimize_memory):
+def test_tied_async_weights(
+    aggregator_cls, expected, gradient_based, optimize_memory, compact_client
+):
     model = _model(2.0, 0)
     server = aggregator_cls(
         model=model,
@@ -42,13 +45,21 @@ def test_tied_async_weights(aggregator_cls, expected, gradient_based, optimize_m
     for client, target in enumerate([10.0, 6.0]):
         start = server.get_parameters(client_id=client)["embedding"].item()
         value = start - target if gradient_based else target
-        # Both names in the upload share storage, as they do on the server.
         upload = _model(value, 4 * (client + 1)).state_dict()
+        if client == compact_client:
+            # The memory-optimized trainer sends each parameter only once.
+            del upload["output"]
         result = server.aggregate(client, upload)
 
+        assert ("output" in upload) == (client != compact_client)
+        # The first upload defines the shared state, even for a partial model.
+        assert ("output" in result) == (compact_client != 0)
+
         weight, counter = expected[client]
-        for state in (result, model.state_dict()):
-            assert state["embedding"].item() == weight
-            assert state["output"].item() == weight
-            assert state["counter"].item() == counter
+        assert result["embedding"].item() == weight
+        if "output" in result:
+            assert result["output"].item() == weight
+        assert result["counter"].item() == counter
+        assert model.output.item() == weight
+        assert model.counter.item() == counter
         assert upload["embedding"].item() == value

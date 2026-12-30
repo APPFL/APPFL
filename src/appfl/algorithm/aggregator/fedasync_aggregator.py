@@ -38,11 +38,15 @@ class FedAsyncAggregator(BaseAggregator):
         # Check for optimize_memory in aggregator_configs, default to True
         self.optimize_memory = getattr(aggregator_configs, "optimize_memory", True)
 
+        self._tied_names = []
         if model is not None:
             # A state dict includes every name of a tied parameter.
-            self.named_parameters = {
-                name for name, _ in self.model.named_parameters(remove_duplicate=False)
-            }
+            self.named_parameters = set()
+            names = {}
+            for name, param in self.model.named_parameters(remove_duplicate=False):
+                self.named_parameters.add(name)
+                names.setdefault(param, []).append(name)
+            self._tied_names = [group for group in names.values() if len(group) > 1]
         else:
             self.named_parameters = None
 
@@ -106,6 +110,17 @@ class FedAsyncAggregator(BaseAggregator):
         else:
             return {k: v.clone() for k, v in self.global_state.items()}
 
+    def _with_tied_weights(self, local_model):
+        """A client may send just one name for a shared parameter."""
+        missing = {}
+        for group in self._tied_names:
+            source = next((name for name in group if name in local_model), None)
+            if source is not None:
+                for name in group:
+                    if name in self.global_state and name not in local_model:
+                        missing[name] = local_model[source]
+        return {**local_model, **missing} if missing else local_model
+
     def aggregate(
         self,
         client_id: Union[str, int],
@@ -157,12 +172,12 @@ class FedAsyncAggregator(BaseAggregator):
             if self.model is not None:
                 # The initial state can share storage with the server model.
                 # Give each extra name a separate target for the in-place add.
-                aliases = self.named_parameters.difference(
-                    name for name, _ in self.model.named_parameters()
-                )
-                for name in aliases.intersection(self.global_state):
-                    self.global_state[name] = self.global_state[name].clone()
+                for group in self._tied_names:
+                    for name in group[1:]:
+                        if name in self.global_state:
+                            self.global_state[name] = self.global_state[name].clone()
 
+        local_model = self._with_tied_weights(local_model)
         self.compute_steps(client_id, local_model)
 
         # Memory optimization: Use efficient operations for state updates
