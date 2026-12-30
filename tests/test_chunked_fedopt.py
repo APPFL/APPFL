@@ -13,6 +13,7 @@ from appfl.algorithm.aggregator import (
     FedAvgMAggregator,
     FedYogiAggregator,
 )
+from appfl.algorithm.scheduler import SyncScheduler
 from appfl.misc.memory_utils import split_state_dict_by_size
 
 
@@ -98,25 +99,111 @@ def assert_optimizer_equal(actual, expected):
             assert_state_equal(getattr(actual, name), getattr(expected, name))
 
 
+@pytest.mark.parametrize("optimize_memory", [False, True])
+@pytest.mark.parametrize("name", ["weight", "tied"])
+def test_whole_tied_update_after_last_chunk(optimize_memory, name):
+    model = torch.nn.Module()
+    model.weight = torch.nn.Parameter(torch.tensor([0.25]))
+    model.tied = model.weight
+    server = FedAvgAggregator(model=model, aggregator_configs=config(True, "equal"))
+    scheduler = SyncScheduler(
+        OmegaConf.create({"num_clients": 1, "optimize_memory": optimize_memory}),
+        server,
+        logger=None,
+    )
+
+    # Both names need two chunks. A single name fits in a whole upload.
+    state = dict.fromkeys(["weight", "tied"], torch.tensor([2.0]))
+    chunks = split_state_dict_by_size(state, 4)
+    for idx, part, keys in chunks:
+        scheduler.schedule(
+            "a", part, _chunk_idx=idx, _total_chunks=len(chunks), _chunk_keys=keys
+        ).result()
+
+    result = scheduler.schedule("a", {name: torch.tensor([5.0])}).result()
+    assert_state_equal(result, dict.fromkeys(state, torch.tensor([5.0])))
+    assert scheduler.get_num_global_epochs() == 2
+
+
+@pytest.mark.parametrize("first", ["single", "both"])
+def test_tied_weight_is_counted_once_per_client(first):
+    model = torch.nn.Module()
+    model.weight = torch.nn.Parameter(torch.tensor([0.25]))
+    model.tied = model.weight
+    server = FedAvgAggregator(model=model, aggregator_configs=config(True, "equal"))
+    single = {"weight": torch.tensor([2.0])}
+    both = dict.fromkeys(["weight", "tied"], torch.tensor([6.0]))
+    clients = (
+        {"a": single, "b": both} if first == "single" else {"b": both, "a": single}
+    )
+
+    result = server.aggregate(clients)
+
+    assert set(single) == {"weight"}
+    assert_state_equal(result, dict.fromkeys(both, torch.tensor([4.0])))
+
+
 @pytest.mark.parametrize("with_total", [False, True])
-def test_partial_upload_does_not_carry_tied_weights_into_next_round(with_total):
+def test_partial_upload_keeps_momentum_when_a_tied_name_arrives(with_total):
     model = BufferedModel()
+    reference = FedAdamAggregator(
+        model=copy.deepcopy(model), aggregator_configs=config(True, "equal")
+    )
     model.tied = model.weight
     server = FedAdamAggregator(model=model, aggregator_configs=config(True, "equal"))
 
-    def upload(name, value):
-        return server.aggregate(
+    for name in ["weight", "tied"]:
+        value = torch.full_like(model.weight, 2.0)
+        expected = reference.aggregate({"a": {"weight": value}})["weight"]
+        actual = server.aggregate(
             {"a": {name: value}},
             _chunk_idx={"a": 0},
             _chunk_keys={"a": [name]},
             **({"_total_chunks": {"a": 1}} if with_total else {}),
         )
+        torch.testing.assert_close(actual[name], expected)
+        if name == "weight":
+            assert set(server.get_parameters()) == {"weight"}
 
-    upload("weight", torch.full_like(model.weight, 2.0))
-    assert set(server.get_parameters()) == {"weight"}
-    # The newly received name starts from the current weight, with a zero step.
-    current = model.weight.detach().clone()
-    torch.testing.assert_close(upload("tied", current.clone())["tied"], current)
+
+@pytest.mark.parametrize("kind", AGGREGATORS)
+@pytest.mark.parametrize("with_total", [False, True])
+def test_partial_round_keeps_known_tied_weights_in_sync(kind, with_total):
+    model = torch.nn.Module()
+    model.weight = torch.nn.Parameter(torch.tensor([0.25]))
+    reference = kind(
+        model=copy.deepcopy(model), aggregator_configs=config(True, "equal")
+    )
+    model.tied = model.weight
+    server = kind(model=model, aggregator_configs=config(True, "equal"))
+    client = copy.deepcopy(model)
+
+    # A client may send a full state dict or just the distinct parameters.
+    for value, chunks in [
+        (2.0, [["weight"], ["tied"]]),
+        (5.0, [["weight"]]),
+        (8.0, [["tied", "weight"]]),
+        (4.0, []),
+    ]:
+        weight = torch.tensor([value])
+        expected = reference.aggregate({"a": {"weight": weight}})["weight"]
+        if not chunks:
+            # A single name can fit below the chunking threshold.
+            server.aggregate({"a": {"weight": weight}})
+        for idx, keys in enumerate(chunks):
+            # Counted chunks can reach the aggregator in reverse order.
+            chunk_idx = len(chunks) - 1 - idx if with_total else idx
+            result = server.aggregate(
+                {"a": dict.fromkeys(keys, weight)},
+                _chunk_idx={"a": chunk_idx},
+                _chunk_keys={"a": keys},
+                **({"_total_chunks": {"a": len(chunks)}} if with_total else {}),
+            )
+            assert_state_equal(result, dict.fromkeys(keys, expected))
+
+        client.load_state_dict(server.get_parameters(), strict=True)
+        torch.testing.assert_close(client.weight, expected)
+        torch.testing.assert_close(model.weight, expected)
 
 
 @pytest.mark.parametrize("kind", AGGREGATORS)

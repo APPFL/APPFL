@@ -47,7 +47,8 @@ class FedAvgAggregator(BaseAggregator):
         self.optimize_memory = getattr(aggregator_configs, "optimize_memory", True)
 
         self._tied_names = {}
-        self._pending_aliases = {}
+        self._chunk_sources = {}
+        self._chunks_remaining = 0
         if self.model is not None:
             # state_dict() includes every name of a tied parameter.
             self.named_parameters = set()
@@ -283,6 +284,17 @@ class FedAvgAggregator(BaseAggregator):
                         for name, tensor in list(local_models.values())[0].items()
                     }
 
+        if self._tied_names:
+            # Learn all names for this round before filling any client's gaps.
+            # Otherwise the first client determines which aliases get updated.
+            for model in local_models.values():
+                for key in self._tied_names.keys() & model.keys():
+                    self._init_tied_weight(key)
+            local_models = {
+                client: self._with_tied_weights(model)
+                for client, model in local_models.items()
+            }
+
         self.compute_steps(local_models)
 
         # Memory optimization: More efficient aggregation with cleanup
@@ -418,6 +430,56 @@ class FedAvgAggregator(BaseAggregator):
     def _apply_optimizer(self):
         """Transform the current parameter steps using the server optimizer."""
 
+    def _copy_tied_state(self, source, target):
+        # Either name can arrive first next round. Keep optimizer history
+        # as well as the weight, with separate storage for in-place updates.
+        for state in (
+            self.global_state,
+            getattr(self, "m_vector", {}),
+            getattr(self, "v_vector", {}),
+        ):
+            if source in state:
+                state[target] = state[source].clone()
+
+    def _init_tied_weight(self, key):
+        if key not in self.global_state:
+            for alias in self._tied_names.get(key, ()):
+                if alias in self.global_state:
+                    self._copy_tied_state(alias, key)
+                    break
+
+    def _with_tied_weights(self, model):
+        """Fill in missing names only for weights already shared."""
+        missing = {}
+        for key in self._tied_names.keys() & model.keys():
+            for alias in self._tied_names[key]:
+                if alias in self.global_state and alias not in model:
+                    missing[alias] = model[key]
+        return {**model, **missing} if missing else model
+
+    def _chunk_updates(self, chunk_keys):
+        """Take one optimizer step per tied parameter, even across chunks."""
+        if not self._tied_names:
+            return chunk_keys, {}
+        updates = []
+        copies = {}
+        for key in chunk_keys:
+            if key in self._chunk_sources:
+                # A later chunk can introduce a name we have never received.
+                if key not in self.global_state:
+                    copies[key] = self._chunk_sources[key]
+                continue
+
+            self._init_tied_weight(key)
+            updates.append(key)
+            for alias in self._tied_names.get(key, ()):
+                if alias != key:
+                    self._chunk_sources[alias] = key
+                    # A partial upload can omit a previously shared alias.
+                    if alias in self.global_state:
+                        copies[alias] = key
+        return updates, copies
+
     def _aggregate_chunk(
         self, local_models: Dict[Union[str, int], Union[Dict, OrderedDict]], **kwargs
     ) -> Dict:
@@ -427,45 +489,37 @@ class FedAvgAggregator(BaseAggregator):
         chunk_keys_dict = kwargs["_chunk_keys"]
         chunk_keys = list(chunk_keys_dict.values())[0]  # Get from first client
 
-        # Some callers omit the total number of chunks. A new round must
-        # never reuse a snapshot left by a partial upload in the last one.
-        if self._pending_aliases and next(iter(kwargs["_chunk_idx"].values())) == 0:
-            self._pending_aliases.clear()
+        if self._tied_names:
+            # With a known count, chunk zero need not arrive first.
+            if "_total_chunks" in kwargs:
+                if not self._chunks_remaining:
+                    self._chunk_sources.clear()
+                    self._chunks_remaining = next(
+                        iter(kwargs["_total_chunks"].values())
+                    )
+                self._chunks_remaining -= 1
+            elif next(iter(kwargs["_chunk_idx"].values())) == 0:
+                self._chunk_sources.clear()
+                self._chunks_remaining = 0
 
         # Initialize global state for chunk if needed
         if self.global_state is None:
             self.global_state = {}
 
+        updates, copies = self._chunk_updates(chunk_keys)
         with torch.no_grad():
             first_model = list(local_models.values())[0]
             model_state = self.model.state_dict() if self.model is not None else {}
-            for key in chunk_keys:
+            for key in updates:
                 if key not in self.global_state and key in first_model:
-                    if key in self._pending_aliases:
-                        self.global_state[key] = self._pending_aliases.pop(key)
-                        continue
                     initial = model_state.get(key, first_model[key])
                     self.global_state[key] = initial.detach().clone()
 
-                    # Loading this chunk changes the model. Later aliases must
-                    # start from the same pre-update value, including for FedOpt.
-                    for alias in self._tied_names.get(key, ()):
-                        if alias not in self.global_state:
-                            self._pending_aliases[alias] = initial.detach().clone()
-
-        # A partial upload may omit some aliases entirely.
-        if self._pending_aliases and "_total_chunks" in kwargs:
-            idx = next(iter(kwargs["_chunk_idx"].values()))
-            total = next(iter(kwargs["_total_chunks"].values()))
-            if idx == total - 1:
-                self._pending_aliases.clear()
-
-        # Compute and apply aggregation for chunk
-        self._compute_chunk_steps(local_models, chunk_keys)
+        self._compute_chunk_steps(local_models, updates)
         self._apply_optimizer()
 
         with torch.no_grad():
-            for key in chunk_keys:
+            for key in updates:
                 if key in self.step:
                     self.global_state[key] = safe_inplace_operation(
                         self.global_state[key], "add", self.step[key]
@@ -478,6 +532,9 @@ class FedAvgAggregator(BaseAggregator):
                         param_sum, "div", len(local_models)
                     )
                     optimize_memory_cleanup(param_sum, force_gc=False)
+
+            for alias, source in copies.items():
+                self._copy_tied_state(source, alias)
 
         optimize_memory_cleanup(force_gc=True)
         self.step.clear()
