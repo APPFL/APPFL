@@ -5,14 +5,15 @@ import torch
 from omegaconf import OmegaConf
 from torch.utils.data import TensorDataset
 
-from appfl.algorithm.trainer import VanillaTrainer
+from appfl.algorithm.trainer import ICEADMMTrainer, IIADMMTrainer, VanillaTrainer
 
 
+@pytest.mark.parametrize("trainer_cls", [VanillaTrainer, ICEADMMTrainer, IIADMMTrainer])
 @pytest.mark.parametrize("steps, expected_loss", [(1, 1.0), (2, 2.5), (3, 2.0)])
-def test_step_loss_averages_processed_batches(steps, expected_loss):
+def test_step_loss_averages_processed_batches(trainer_cls, steps, expected_loss):
     # Zero inputs and no bias keep predictions at zero. Batch losses repeat 1, 4.
     logger = Mock()
-    trainer = VanillaTrainer(
+    trainer = trainer_cls(
         model=torch.nn.Linear(1, 1, bias=False),
         loss_fn=torch.nn.MSELoss(),
         metric=lambda y, pred: (y == pred).mean(),
@@ -30,8 +31,10 @@ def test_step_loss_averages_processed_batches(steps, expected_loss):
         logger=logger,
     )
 
+    if trainer_cls in (ICEADMMTrainer, IIADMMTrainer):
+        trainer.set_weight(1.0)
     trainer.train()
 
-    titles = logger.set_title.call_args.args[0]
+    titles = logger.log_title.call_args.args[0]
     row = logger.log_content.call_args.args[0]
     assert row[titles.index("Train Loss")] == pytest.approx(expected_loss)
