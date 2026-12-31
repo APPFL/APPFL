@@ -20,6 +20,8 @@ python resources/configs/b2ai_voice/partition_data.py
 
 This produces `examples/datasets/RawData/b2ai-voice/partitioned_data/client_<N>/data.npz` for clients 0–4. A pooled-feature cache (`spectrogram_pooled_cache.npz`) is saved alongside the raw data on the first run to speed up re-partitioning.
 
+You can correct labels or change cohort assignments in `phenotype.tsv` and rerun the script using the cached features. The cache only includes recordings with a valid label at the time it was built. Delete `spectrogram_pooled_cache.npz` before rerunning if you add labels for previously excluded participants or replace `spectrogram.parquet`.
+
 ---
 
 ## Task
