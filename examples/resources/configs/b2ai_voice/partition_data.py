@@ -84,10 +84,9 @@ for cid, name in client_names.items():
 # ---------------------------------------------------------------------------
 if os.path.exists(CACHE_FILE):
     print(f"\nLoading pooled features from cache: {CACHE_FILE}")
-    cache = np.load(CACHE_FILE)
-    X = cache["X"]
-    y = cache["y"]
-    pids = cache["pids"]
+    with np.load(CACHE_FILE) as cache:
+        X = cache["X"]
+        pids = cache["pids"]
 else:
     print(
         "\nCache not found. Loading spectrograms from parquet (this may take a minute)..."
@@ -120,7 +119,9 @@ os.makedirs(OUT_DIR, exist_ok=True)
 
 for cid, name in client_names.items():
     mask = np.array([pid_to_client.get(p, -1) == cid for p in pids])
-    X_c, y_c, pids_c = X[mask], y[mask], pids[mask]
+    X_c, pids_c = X[mask], pids[mask]
+    # Use the same phenotype data for labels and cohort assignments on every run.
+    y_c = np.array([pid_to_label[p] for p in pids_c], dtype=np.int64)
 
     client_dir = os.path.join(OUT_DIR, f"client_{cid}")
     os.makedirs(client_dir, exist_ok=True)
