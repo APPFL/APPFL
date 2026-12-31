@@ -38,12 +38,7 @@ class FedAsyncAggregator(BaseAggregator):
         # Check for optimize_memory in aggregator_configs, default to True
         self.optimize_memory = getattr(aggregator_configs, "optimize_memory", True)
 
-        if model is not None:
-            self.named_parameters = set()
-            for name, _ in self.model.named_parameters():
-                self.named_parameters.add(name)
-        else:
-            self.named_parameters = None
+        self._init_model_names()
 
         self.global_state = None  # Models parameters that are used for aggregation, this is unknown at the beginning
 
@@ -153,6 +148,15 @@ class FedAsyncAggregator(BaseAggregator):
                         for name, tensor in local_model.items()
                     }
 
+            if self.model is not None:
+                # The initial state can share storage with the server model.
+                # Give each extra name a separate target for the in-place add.
+                for group in self._tied_names:
+                    for name in group[1:]:
+                        if name in self.named_parameters and name in self.global_state:
+                            self.global_state[name] = self.global_state[name].clone()
+
+        local_model = self._with_tied_state(local_model)
         self.compute_steps(client_id, local_model)
 
         # Memory optimization: Use efficient operations for state updates
@@ -257,12 +261,9 @@ class FedAsyncAggregator(BaseAggregator):
                             alpha=alpha_t,
                         )
                     else:
-                        diff = safe_inplace_operation(
-                            local_model[name], "sub", self.global_state[name], alpha=1
-                        )
-                        self.step[name] = safe_inplace_operation(
-                            torch.zeros_like(diff), "add", diff, alpha=alpha_t
-                        )
+                        # Another name in the upload may use the same storage.
+                        diff = local_model[name] - self.global_state[name]
+                        self.step[name] = diff.mul_(alpha_t)
             else:
                 self.step[name] = (
                     alpha_t * (-local_model[name])

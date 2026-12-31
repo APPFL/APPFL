@@ -38,12 +38,7 @@ class FedCompassAggregator(BaseAggregator):
 
         self.global_state = None  # Models parameters that are used for aggregation, this is unknown at the beginning
 
-        if model is not None:
-            self.named_parameters = set()
-            for name, _ in self.model.named_parameters():
-                self.named_parameters.add(name)
-        else:
-            self.named_parameters = None
+        self._init_model_names()
 
     def aggregate(
         self,
@@ -150,6 +145,7 @@ class FedCompassAggregator(BaseAggregator):
 
         # Memory optimization: Single client update with efficient tensor operations
         if client_id is not None and local_model is not None:
+            local_model = self._with_tied_state(local_model)
             weight = 1.0 / self.aggregator_configs.get("num_clients", 1)
             alpha_t = self.alpha * self.staleness_fn(staleness) * weight
 
@@ -221,7 +217,7 @@ class FedCompassAggregator(BaseAggregator):
                     num_clients = len(local_models)
 
                     for i, client_id in enumerate(local_models):
-                        local_model = local_models[client_id]
+                        local_model = self._with_tied_state(local_models[client_id])
                         weight = 1.0 / self.aggregator_configs.get("num_clients", 1)
                         alpha_t = (
                             self.alpha
@@ -299,7 +295,7 @@ class FedCompassAggregator(BaseAggregator):
                         global_state_cp[name] = torch.zeros_like(global_state_cp[name])
                 alpha_t_sum = 0
                 for i, client_id in enumerate(local_models):
-                    local_model = local_models[client_id]
+                    local_model = self._with_tied_state(local_models[client_id])
                     weight = 1.0 / self.aggregator_configs.get("num_clients", 1)
                     alpha_t = (
                         self.alpha * self.staleness_fn(staleness[client_id]) * weight

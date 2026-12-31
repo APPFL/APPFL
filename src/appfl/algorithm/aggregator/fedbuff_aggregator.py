@@ -70,6 +70,7 @@ class FedBuffAggregator(FedAsyncAggregator):
                         for name, tensor in local_model.items()
                     }
 
+        local_model = self._with_tied_state(local_model)
         self.compute_steps(client_id, local_model)
         self.buff_size += 1
         if self.buff_size == self.K:

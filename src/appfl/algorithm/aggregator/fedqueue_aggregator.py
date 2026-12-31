@@ -29,12 +29,7 @@ class FedQueueAggregator(BaseAggregator):
             **self.aggregator_configs.get("staleness_fn_kwargs", {}),
         )
         self.global_state = None
-        if model is not None:
-            self.named_parameters = set()
-            for name, _ in model.named_parameters():
-                self.named_parameters.add(name)
-        else:
-            self.named_parameters = None
+        self._init_model_names()
 
     def aggregate(
         self,
@@ -88,7 +83,7 @@ class FedQueueAggregator(BaseAggregator):
             num_clients = len(local_models)
 
             for i, client_id in enumerate(local_models):
-                local_model = local_models[client_id]
+                local_model = self._with_tied_state(local_models[client_id])
                 for name in self.global_state:
                     if (
                         self.named_parameters is not None
