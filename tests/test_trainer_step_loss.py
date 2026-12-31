@@ -3,7 +3,7 @@ from unittest.mock import Mock
 import pytest
 import torch
 from omegaconf import OmegaConf
-from torch.utils.data import TensorDataset
+from torch.utils.data import IterableDataset, TensorDataset
 
 from appfl.algorithm.trainer import ICEADMMTrainer, IIADMMTrainer, VanillaTrainer
 
@@ -38,3 +38,60 @@ def test_step_loss_averages_processed_batches(trainer_cls, steps, expected_loss)
     titles = logger.log_title.call_args.args[0]
     row = logger.log_content.call_args.args[0]
     assert row[titles.index("Train Loss")] == pytest.approx(expected_loss)
+
+
+class EpochStream(IterableDataset):
+    def __init__(self, epochs, estimate):
+        self.epochs = iter(epochs)
+        self.estimate = estimate
+
+    def __len__(self):
+        if self.estimate is None:
+            raise TypeError("Unknown stream length")
+        return self.estimate
+
+    def __iter__(self):
+        for label in next(self.epochs):
+            yield torch.zeros(1), torch.tensor([label])
+
+
+def epoch_trainer(epochs, estimate):
+    return VanillaTrainer(
+        model=torch.nn.Linear(1, 1, bias=False),
+        loss_fn=torch.nn.MSELoss(),
+        metric=lambda y, pred: (y == pred).mean(),
+        train_dataset=EpochStream(epochs, estimate),
+        train_configs=OmegaConf.create(
+            {
+                "mode": "epoch",
+                "num_local_epochs": len(epochs),
+                "train_batch_size": 1,
+                "train_data_shuffle": False,
+                "optim": "SGD",
+                "optim_args": {"lr": 0.1},
+            }
+        ),
+        logger=Mock(),
+    )
+
+
+@pytest.mark.parametrize("estimate", [2, None])
+def test_epoch_loss_and_step_count_use_observed_batches(estimate):
+    trainer = epoch_trainer([[1.0, 2.0], [3.0]], estimate)
+    trainer.train()
+
+    titles = trainer.logger.log_title.call_args.args[0]
+    rows = [call.args[0] for call in trainer.logger.log_content.call_args_list]
+    assert [row[titles.index("Train Loss")] for row in rows] == pytest.approx(
+        [2.5, 9.0]
+    )
+    _, meta = trainer.get_parameters()
+    assert meta["current_local_steps"] == 3
+    elapsed = sum(row[titles.index("Time")] for row in rows)
+    assert meta["compute_second_per_step"] == pytest.approx(elapsed / 3)
+
+
+def test_no_batches_in_epoch():
+    trainer = epoch_trainer([[1.0], []], estimate=1)
+    with pytest.raises(ValueError, match="no training batches"):
+        trainer.train()
