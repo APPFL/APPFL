@@ -102,6 +102,7 @@ class SyncScheduler(BaseScheduler):
                             self._parse_aggregated_model(aggregated_model, client_id)
                         )
                     self.local_models.clear()
+                    self.aggregation_kwargs.clear()
                 if is_final_chunk:
                     self._num_global_epochs += 1
             return future
