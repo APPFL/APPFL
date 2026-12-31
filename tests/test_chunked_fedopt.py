@@ -143,6 +143,37 @@ def test_tied_weight_is_counted_once_per_client(first):
     assert_state_equal(result, dict.fromkeys(both, torch.tensor([4.0])))
 
 
+@pytest.mark.parametrize("compact_first", [False, True])
+def test_shared_batch_norm_buffers_across_uploads(compact_first):
+    model = torch.nn.Module()
+    model.left = model.right = torch.nn.BatchNorm1d(2)
+    server = FedAvgAggregator(
+        model=model, aggregator_configs=config(True, "sample_size")
+    )
+    server.set_client_sample_size("a", 1)
+    server.set_client_sample_size("b", 3)
+    full = {k: torch.full_like(v, 2) for k, v in model.state_dict().items()}
+    compact = {
+        k: torch.full_like(v, 6) for k, v in full.items() if k.startswith("left.")
+    }
+    clients = {"b": compact, "a": full} if compact_first else {"a": full, "b": compact}
+
+    result = server.aggregate(clients)
+
+    # Only the affine parameters use sample weights. Both names must reload.
+    model.load_state_dict(result, strict=True)
+    for key, value in full.items():
+        expected = 5 if key.endswith(("weight", "bias")) else 4
+        torch.testing.assert_close(result[key], torch.full_like(value, expected))
+
+    # A later round may send just one name per tensor, split across chunks.
+    aggregate_chunks(server, {"a": compact, "b": compact}, 8)
+    assert all(k.startswith("left.") for k in compact)
+    expected = {k: torch.full_like(v, 6) for k, v in full.items()}
+    assert_state_equal(server.get_parameters(), expected)
+    assert_state_equal(model.state_dict(), expected)
+
+
 @pytest.mark.parametrize("with_total", [False, True])
 def test_partial_upload_keeps_momentum_when_a_tied_name_arrives(with_total):
     model = BufferedModel()

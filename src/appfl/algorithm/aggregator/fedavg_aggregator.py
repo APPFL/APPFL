@@ -59,6 +59,19 @@ class FedAvgAggregator(BaseAggregator):
             for aliases in names.values():
                 if len(aliases) > 1:
                     self._tied_names.update(dict.fromkeys(aliases, aliases))
+
+            # A shared layer can have several names for a running statistic.
+            # Only persistent buffers belong to the state, never to the optimizer.
+            buffers = {}
+            for name, buffer in self.model.named_buffers(remove_duplicate=False):
+                buffers.setdefault(buffer, []).append(name)
+            shared = [group for group in buffers.values() if len(group) > 1]
+            if shared:
+                keys = self.model.state_dict().keys()
+                for group in shared:
+                    aliases = [name for name in group if name in keys]
+                    if len(aliases) > 1:
+                        self._tied_names.update(dict.fromkeys(aliases, aliases))
         else:
             self.named_parameters = None
 
@@ -289,9 +302,9 @@ class FedAvgAggregator(BaseAggregator):
             # Otherwise the first client determines which aliases get updated.
             for model in local_models.values():
                 for key in self._tied_names.keys() & model.keys():
-                    self._init_tied_weight(key)
+                    self._init_tied_state(key)
             local_models = {
-                client: self._with_tied_weights(model)
+                client: self._with_tied_state(model)
                 for client, model in local_models.items()
             }
 
@@ -432,7 +445,7 @@ class FedAvgAggregator(BaseAggregator):
 
     def _copy_tied_state(self, source, target):
         # Either name can arrive first next round. Keep optimizer history
-        # as well as the weight, with separate storage for in-place updates.
+        # for parameters and separate storage for in-place updates.
         for state in (
             self.global_state,
             getattr(self, "m_vector", {}),
@@ -441,15 +454,15 @@ class FedAvgAggregator(BaseAggregator):
             if source in state:
                 state[target] = state[source].clone()
 
-    def _init_tied_weight(self, key):
+    def _init_tied_state(self, key):
         if key not in self.global_state:
             for alias in self._tied_names.get(key, ()):
                 if alias in self.global_state:
                     self._copy_tied_state(alias, key)
                     break
 
-    def _with_tied_weights(self, model):
-        """Fill in missing names only for weights already shared."""
+    def _with_tied_state(self, model):
+        """Fill in missing names only for parameters or buffers already shared."""
         missing = {}
         for key in self._tied_names.keys() & model.keys():
             for alias in self._tied_names[key]:
@@ -458,7 +471,7 @@ class FedAvgAggregator(BaseAggregator):
         return {**model, **missing} if missing else model
 
     def _chunk_updates(self, chunk_keys):
-        """Take one optimizer step per tied parameter, even across chunks."""
+        """Aggregate each shared tensor once, even across chunks."""
         if not self._tied_names:
             return chunk_keys, {}
         updates = []
@@ -470,7 +483,7 @@ class FedAvgAggregator(BaseAggregator):
                     copies[key] = self._chunk_sources[key]
                 continue
 
-            self._init_tied_weight(key)
+            self._init_tied_state(key)
             updates.append(key)
             for alias in self._tied_names.get(key, ()):
                 if alias != key:
