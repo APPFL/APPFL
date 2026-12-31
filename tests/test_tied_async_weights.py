@@ -6,6 +6,7 @@ from appfl.algorithm.aggregator import (
     FedAsyncAggregator,
     FedBuffAggregator,
     FedCompassAggregator,
+    FedQueueAggregator,
 )
 
 
@@ -130,3 +131,42 @@ def test_tied_compass_group(gradient_based, optimize_memory):
     assert model.output.item() == 4.5
     assert result["counter"].item() == 6
     assert "output" not in second
+
+
+@pytest.mark.parametrize("compact_client", [None, 0, 1])
+@pytest.mark.parametrize("gradient_based", [False, True])
+def test_tied_queue_weights(gradient_based, compact_client):
+    model = _model(2.0, 0)
+    server = FedQueueAggregator(
+        model=model,
+        aggregator_configs=OmegaConf.create(
+            dict(
+                staleness_fn="harmonic",
+                staleness_fn_kwargs={"beta": 0.5},
+                gradient_based=gradient_based,
+            )
+        ),
+    )
+    server.set_client_sample_size(0, 1)
+    server.set_client_sample_size(1, 2)
+    uploads = {
+        0: _model(-8.0 if gradient_based else 10.0, 4).state_dict(),
+        1: _model(-4.0 if gradient_based else 6.0, 8).state_dict(),
+    }
+    if compact_client is not None:
+        del uploads[compact_client]["output"]
+
+    result = server.aggregate(
+        local_models=uploads, staleness={0: 0, 1: 1}, local_steps={0: 1, 1: 1}
+    )
+
+    # Sample sizes 1 and 2 with decay factors 1 and 2/3 give weights 3/7 and 4/7.
+    expected = (3 * 10 + 4 * 6) / 7
+    assert result["embedding"].item() == pytest.approx(expected)
+    assert ("output" in result) == (compact_client != 0)
+    if "output" in result:
+        assert result["output"].item() == pytest.approx(expected)
+    assert model.output.item() == pytest.approx(expected)
+    assert result["counter"].item() == 6
+    if compact_client is not None:
+        assert "output" not in uploads[compact_client]
