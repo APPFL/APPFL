@@ -38,30 +38,7 @@ class FedAsyncAggregator(BaseAggregator):
         # Check for optimize_memory in aggregator_configs, default to True
         self.optimize_memory = getattr(aggregator_configs, "optimize_memory", True)
 
-        self._tied_names = []
-        if model is not None:
-            # A state dict includes every name of a tied parameter.
-            self.named_parameters = set()
-            names = {}
-            for name, param in self.model.named_parameters(remove_duplicate=False):
-                self.named_parameters.add(name)
-                names.setdefault(param, []).append(name)
-            self._tied_names = [group for group in names.values() if len(group) > 1]
-
-            # A shared layer can also have multiple names for a running
-            # statistic. Only persistent buffers belong to the model state.
-            buffers = {}
-            for name, buf in self.model.named_buffers(remove_duplicate=False):
-                buffers.setdefault(buf, []).append(name)
-            shared = [group for group in buffers.values() if len(group) > 1]
-            if shared:
-                keys = self.model.state_dict().keys()
-                for group in shared:
-                    persistent = [name for name in group if name in keys]
-                    if len(persistent) > 1:
-                        self._tied_names.append(persistent)
-        else:
-            self.named_parameters = None
+        self._init_model_names()
 
         self.global_state = None  # Models parameters that are used for aggregation, this is unknown at the beginning
 
@@ -122,17 +99,6 @@ class FedAsyncAggregator(BaseAggregator):
             return clone_state_dict_optimized(self.global_state)
         else:
             return {k: v.clone() for k, v in self.global_state.items()}
-
-    def _with_tied_state(self, local_model):
-        """A client may send just one name for a shared parameter or buffer."""
-        missing = {}
-        for group in self._tied_names:
-            source = next((name for name in group if name in local_model), None)
-            if source is not None:
-                for name in group:
-                    if name in self.global_state and name not in local_model:
-                        missing[name] = local_model[source]
-        return {**local_model, **missing} if missing else local_model
 
     def aggregate(
         self,

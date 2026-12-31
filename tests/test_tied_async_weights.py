@@ -2,7 +2,11 @@ import pytest
 import torch
 from omegaconf import OmegaConf
 
-from appfl.algorithm.aggregator import FedAsyncAggregator, FedBuffAggregator
+from appfl.algorithm.aggregator import (
+    FedAsyncAggregator,
+    FedBuffAggregator,
+    FedCompassAggregator,
+)
 
 
 def _model(weight, counter):
@@ -21,6 +25,7 @@ def _model(weight, counter):
     [
         # Each update has weight alpha / num_clients = 1/4.
         (FedAsyncAggregator, [(4.0, 4), (4.5, 8)]),
+        (FedCompassAggregator, [(4.0, 4), (4.5, 8)]),
         # FedBuff accumulates both steps from 2, then averages the counters.
         (FedBuffAggregator, [(2.0, 0), (5.0, 6)]),
     ],
@@ -49,7 +54,7 @@ def test_tied_async_weights(
         if client == compact_client:
             # The memory-optimized trainer sends each parameter only once.
             del upload["output"]
-        result = server.aggregate(client, upload)
+        result = server.aggregate(client, upload, staleness=0)
 
         assert ("output" in upload) == (client != compact_client)
         # The first upload defines the shared state, even for a partial model.
@@ -66,7 +71,8 @@ def test_tied_async_weights(
 
 
 @pytest.mark.parametrize(
-    "aggregator_cls, expected", [(FedAsyncAggregator, 8), (FedBuffAggregator, 6)]
+    "aggregator_cls, expected",
+    [(FedAsyncAggregator, 8), (FedBuffAggregator, 6), (FedCompassAggregator, 8)],
 )
 def test_shared_batch_norm_buffers(aggregator_cls, expected):
     model = torch.nn.Module()
@@ -84,7 +90,7 @@ def test_shared_batch_norm_buffers(aggregator_cls, expected):
         for name, tensor in upload.items():
             if name.endswith(("running_mean", "num_batches_tracked")):
                 tensor.fill_(value)
-        result = server.aggregate(client, upload)
+        result = server.aggregate(client, upload, staleness=0)
 
     assert "right.running_mean" not in upload
     for side in ("left", "right"):
@@ -93,3 +99,34 @@ def test_shared_batch_norm_buffers(aggregator_cls, expected):
         )
         assert result[f"{side}.num_batches_tracked"].item() == expected
     torch.testing.assert_close(model.left.running_mean, result["left.running_mean"])
+
+
+@pytest.mark.parametrize("optimize_memory", [False, True])
+@pytest.mark.parametrize("gradient_based", [False, True])
+def test_tied_compass_group(gradient_based, optimize_memory):
+    model = _model(2.0, 0)
+    server = FedCompassAggregator(
+        model=model,
+        aggregator_configs=OmegaConf.create(
+            dict(
+                num_clients=4,
+                alpha=1.0,
+                staleness_fn="polynomial",
+                staleness_fn_kwargs={"a": 1},
+                gradient_based=gradient_based,
+                optimize_memory=optimize_memory,
+            )
+        ),
+    )
+    first = _model(-8.0 if gradient_based else 10.0, 4).state_dict()
+    second = _model(-4.0 if gradient_based else 6.0, 8).state_dict()
+    del second["output"]
+    result = server.aggregate(
+        local_models={0: first, 1: second}, staleness={0: 0, 1: 1}
+    )
+
+    # Apply the two steps with weights 1/4 and 1/8. Counters use a plain mean.
+    assert result["embedding"].item() == result["output"].item() == 4.5
+    assert model.output.item() == 4.5
+    assert result["counter"].item() == 6
+    assert "output" not in second
