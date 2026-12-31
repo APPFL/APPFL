@@ -78,6 +78,12 @@ class VanillaTrainer(BaseTrainer):
             num_workers=self.train_configs.get("num_workers", 0),
             drop_last=self.train_configs.get("train_drop_last", False),
         )
+        # An empty local split cannot be sampled or used to compute validation loss.
+        try:
+            has_val_data = self.val_dataset is not None and len(self.val_dataset) > 0
+        except TypeError:
+            # An iterable dataset may not have a length.
+            has_val_data = True
         self.val_dataloader = (
             DataLoader(
                 self.val_dataset,
@@ -85,7 +91,7 @@ class VanillaTrainer(BaseTrainer):
                 shuffle=self.train_configs.get("val_data_shuffle", False),
                 num_workers=self.train_configs.get("num_workers", 0),
             )
-            if self.val_dataset is not None
+            if has_val_data
             else None
         )
         if (
