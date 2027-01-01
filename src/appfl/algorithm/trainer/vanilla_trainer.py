@@ -158,6 +158,10 @@ class VanillaTrainer(BaseTrainer):
             else:
                 self.model_prev = copy.deepcopy(self.model.state_dict())
 
+        # A client may run inference between rounds and skip pre-validation.
+        if not self.model.training:
+            self.model.train()
+
         # Configure model for possible DataParallel
         self.model = apply_model_device(self.model, self.device_config, self.device)
 

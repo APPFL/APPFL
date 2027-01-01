@@ -128,7 +128,30 @@ def test_admm_empty_shuffled_validation_split(trainer_cls):
     assert logger.log_content.call_count == 1
 
 
-def run_client(mode, pre, validate, shuffle, val_data, trainer_cls=VanillaTrainer):
+@pytest.mark.parametrize("mode", ["epoch", "step"])
+@pytest.mark.parametrize("val_size", [None, 0, 2])
+def test_training_after_inference(mode, val_size):
+    model = torch.nn.BatchNorm1d(1)
+    model.eval()
+    with torch.no_grad():
+        model(torch.ones(1, 1))
+
+    data = TensorDataset(torch.ones(2, 1), torch.zeros(2, 1))
+    val_data = None if val_size is None else Subset(data, range(val_size))
+    run_client(mode, True, False, False, val_data, model=model)
+    assert model.num_batches_tracked.item() == 1
+
+
+def test_training_keeps_frozen_batch_norm_in_eval_mode():
+    model = torch.nn.Sequential(torch.nn.BatchNorm1d(1), torch.nn.Linear(1, 1))
+    model[0].eval()
+    run_client("step", True, False, False, None, model=model)
+    assert model[0].num_batches_tracked.item() == 0
+
+
+def run_client(
+    mode, pre, validate, shuffle, val_data, trainer_cls=VanillaTrainer, *, model=None
+):
     logger = Mock()
     config = OmegaConf.create(
         {
@@ -147,7 +170,7 @@ def run_client(mode, pre, validate, shuffle, val_data, trainer_cls=VanillaTraine
     )
     with patch("appfl.algorithm.trainer.vanilla_trainer.wandb") as tracker:
         trainer = trainer_cls(
-            model=torch.nn.Linear(1, 1, bias=False),
+            model=model if model is not None else torch.nn.Linear(1, 1, bias=False),
             loss_fn=torch.nn.MSELoss(),
             metric=lambda y, pred: (y == pred).mean(),
             train_dataset=TensorDataset(torch.zeros(2, 1), torch.zeros(2, 1)),
