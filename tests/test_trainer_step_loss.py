@@ -55,8 +55,8 @@ class EpochStream(IterableDataset):
             yield torch.zeros(1), torch.tensor([label])
 
 
-def epoch_trainer(epochs, estimate):
-    return VanillaTrainer(
+def epoch_trainer(trainer_cls, epochs, estimate):
+    trainer = trainer_cls(
         model=torch.nn.Linear(1, 1, bias=False),
         loss_fn=torch.nn.MSELoss(),
         metric=lambda y, pred: (y == pred).mean(),
@@ -73,11 +73,15 @@ def epoch_trainer(epochs, estimate):
         ),
         logger=Mock(),
     )
+    if trainer_cls in (ICEADMMTrainer, IIADMMTrainer):
+        trainer.set_weight(1.0)
+    return trainer
 
 
+@pytest.mark.parametrize("trainer_cls", [VanillaTrainer, ICEADMMTrainer, IIADMMTrainer])
 @pytest.mark.parametrize("estimate", [2, None])
-def test_epoch_loss_and_step_count_use_observed_batches(estimate):
-    trainer = epoch_trainer([[1.0, 2.0], [3.0]], estimate)
+def test_epoch_loss_and_step_count_use_observed_batches(trainer_cls, estimate):
+    trainer = epoch_trainer(trainer_cls, [[1.0, 2.0], [3.0]], estimate)
     trainer.train()
 
     titles = trainer.logger.log_title.call_args.args[0]
@@ -85,13 +89,15 @@ def test_epoch_loss_and_step_count_use_observed_batches(estimate):
     assert [row[titles.index("Train Loss")] for row in rows] == pytest.approx(
         [2.5, 9.0]
     )
-    _, meta = trainer.get_parameters()
-    assert meta["current_local_steps"] == 3
-    elapsed = sum(row[titles.index("Time")] for row in rows)
-    assert meta["compute_second_per_step"] == pytest.approx(elapsed / 3)
+    if trainer_cls is VanillaTrainer:
+        _, meta = trainer.get_parameters()
+        assert meta["current_local_steps"] == 3
+        elapsed = sum(row[titles.index("Time")] for row in rows)
+        assert meta["compute_second_per_step"] == pytest.approx(elapsed / 3)
 
 
-def test_no_batches_in_epoch():
-    trainer = epoch_trainer([[1.0], []], estimate=1)
-    with pytest.raises(ValueError, match="no training batches"):
+@pytest.mark.parametrize("trainer_cls", [VanillaTrainer, ICEADMMTrainer, IIADMMTrainer])
+def test_no_batches_in_epoch(trainer_cls):
+    trainer = epoch_trainer(trainer_cls, [[1.0], []], estimate=1)
+    with pytest.raises(ValueError, match="Epoch 1 produced no training batches"):
         trainer.train()
