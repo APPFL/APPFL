@@ -202,7 +202,7 @@ class IIADMMTrainer(BaseTrainer):
             for _ in range(self.train_configs.num_local_steps):
                 try:
                     data, target = next(data_iter)
-                except:  # noqa E722
+                except StopIteration:
                     data_iter = iter(self.train_dataloader)
                     data, target = next(data_iter)
                 loss, pred, label = self._train_batch(

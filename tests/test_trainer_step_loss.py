@@ -8,16 +8,12 @@ from torch.utils.data import IterableDataset, TensorDataset
 from appfl.algorithm.trainer import ICEADMMTrainer, IIADMMTrainer, VanillaTrainer
 
 
-@pytest.mark.parametrize("trainer_cls", [VanillaTrainer, ICEADMMTrainer, IIADMMTrainer])
-@pytest.mark.parametrize("steps, expected_loss", [(1, 1.0), (2, 2.5), (3, 2.0)])
-def test_step_loss_averages_processed_batches(trainer_cls, steps, expected_loss):
-    # Zero inputs and no bias keep predictions at zero. Batch losses repeat 1, 4.
-    logger = Mock()
+def step_trainer(trainer_cls, steps, dataset):
     trainer = trainer_cls(
         model=torch.nn.Linear(1, 1, bias=False),
         loss_fn=torch.nn.MSELoss(),
         metric=lambda y, pred: (y == pred).mean(),
-        train_dataset=TensorDataset(torch.zeros(2, 1), torch.tensor([[1.0], [2.0]])),
+        train_dataset=dataset,
         train_configs=OmegaConf.create(
             {
                 "mode": "step",
@@ -28,16 +24,40 @@ def test_step_loss_averages_processed_batches(trainer_cls, steps, expected_loss)
                 "optim_args": {"lr": 0.1},
             }
         ),
-        logger=logger,
+        logger=Mock(),
     )
 
     if trainer_cls in (ICEADMMTrainer, IIADMMTrainer):
         trainer.set_weight(1.0)
+    return trainer
+
+
+@pytest.mark.parametrize("trainer_cls", [VanillaTrainer, ICEADMMTrainer, IIADMMTrainer])
+@pytest.mark.parametrize("steps, expected_loss", [(1, 1.0), (2, 2.5), (3, 2.0)])
+def test_step_loss_averages_processed_batches(trainer_cls, steps, expected_loss):
+    # Zero inputs and no bias keep predictions at zero. Batch losses repeat 1, 4.
+    dataset = TensorDataset(torch.zeros(2, 1), torch.tensor([[1.0], [2.0]]))
+    trainer = step_trainer(trainer_cls, steps, dataset)
     trainer.train()
 
-    titles = logger.log_title.call_args.args[0]
-    row = logger.log_content.call_args.args[0]
+    titles = trainer.logger.log_title.call_args.args[0]
+    row = trainer.logger.log_content.call_args.args[0]
     assert row[titles.index("Train Loss")] == pytest.approx(expected_loss)
+
+
+@pytest.mark.parametrize("trainer_cls", [VanillaTrainer, ICEADMMTrainer, IIADMMTrainer])
+def test_step_training_propagates_batch_errors(trainer_cls):
+    class BrokenDataset(TensorDataset):
+        def __getitem__(self, index):
+            if index == 1:
+                raise ValueError("cannot read the second record")
+            return super().__getitem__(index)
+
+    dataset = BrokenDataset(torch.zeros(2, 1), torch.tensor([[1.0], [2.0]]))
+    trainer = step_trainer(trainer_cls, 2, dataset)
+    with pytest.raises(ValueError, match="cannot read the second record"):
+        trainer.train()
+    trainer.logger.log_content.assert_not_called()
 
 
 class EpochStream(IterableDataset):
