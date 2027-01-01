@@ -158,7 +158,10 @@ class ICEADMMTrainer(BaseTrainer):
                     train_loss += loss
                     target_true.append(label)
                     target_pred.append(pred)
-                train_loss /= len(self.train_dataloader)
+                epoch_steps = len(target_true)
+                if not epoch_steps:
+                    raise ValueError(f"Epoch {epoch} produced no training batches")
+                train_loss /= epoch_steps
                 target_true, target_pred = (
                     np.concatenate(target_true),
                     np.concatenate(target_pred),
@@ -200,7 +203,7 @@ class ICEADMMTrainer(BaseTrainer):
             for _ in range(self.train_configs.num_local_steps):
                 try:
                     data, target = next(data_iter)
-                except:  # noqa E722
+                except StopIteration:
                     data_iter = iter(self.train_dataloader)
                     data, target = next(data_iter)
                 loss, pred, label = self._train_batch(
@@ -209,7 +212,7 @@ class ICEADMMTrainer(BaseTrainer):
                 train_loss += loss
                 target_true.append(label)
                 target_pred.append(pred)
-            train_loss /= len(self.train_dataloader)
+            train_loss /= len(target_true)
             target_true, target_pred = (
                 np.concatenate(target_true),
                 np.concatenate(target_pred),

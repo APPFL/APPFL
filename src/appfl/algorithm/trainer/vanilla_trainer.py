@@ -250,11 +250,8 @@ class VanillaTrainer(BaseTrainer):
             )
 
         if self.train_configs.mode == "epoch":
-            # Report the step count in epoch mode too, so downstream consumers that
-            # reason in steps (e.g. the virtual-time simulator) work in both modes.
-            steps_per_epoch = len(self.train_dataloader)
-            total_local_steps = self.train_configs.num_local_epochs * steps_per_epoch
-            self.val_results["current_local_steps"] = total_local_steps
+            # For iterable datasets, len(loader) can be an estimate or unavailable.
+            total_local_steps = 0
             total_train_time = 0.0
             for epoch in range(self.train_configs.num_local_epochs):
                 start_time = time.time()
@@ -264,7 +261,11 @@ class VanillaTrainer(BaseTrainer):
                     train_loss += loss
                     target_true.append(label)
                     target_pred.append(pred)
-                train_loss /= len(self.train_dataloader)
+                epoch_steps = len(target_true)
+                if not epoch_steps:
+                    raise ValueError(f"Epoch {epoch} produced no training batches")
+                total_local_steps += epoch_steps
+                train_loss /= epoch_steps
                 target_true, target_pred = (
                     np.concatenate(target_true),
                     np.concatenate(target_pred),
@@ -315,6 +316,7 @@ class VanillaTrainer(BaseTrainer):
                         ]
                     )
                 )
+            self.val_results["current_local_steps"] = total_local_steps
             if total_local_steps > 0:
                 self.val_results["compute_second_per_step"] = (
                     total_train_time / total_local_steps
@@ -348,14 +350,15 @@ class VanillaTrainer(BaseTrainer):
                 for _ in range(self.train_configs.num_local_steps):
                     try:
                         data, target = next(data_iter)
-                    except:  # noqa E722
+                    except StopIteration:
                         data_iter = iter(self.train_dataloader)
                         data, target = next(data_iter)
                     loss, pred, label = self._train_batch(optimizer, data, target)
                     train_loss += loss
                     target_true.append(label)
                     target_pred.append(pred)
-            train_loss /= len(self.train_dataloader)
+            # One loss per processed batch, even when a round spans part of an epoch.
+            train_loss /= len(target_true)
             target_true, target_pred = (
                 np.concatenate(target_true),
                 np.concatenate(target_pred),
