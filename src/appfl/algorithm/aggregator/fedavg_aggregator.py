@@ -2,6 +2,7 @@ import gc
 import copy
 import torch
 from omegaconf import DictConfig
+from appfl.algorithm.aggregator._buffer import buffer_zeros_like, buffer_mean
 from appfl.algorithm.aggregator import BaseAggregator
 from typing import Union, Dict, OrderedDict, Any, Optional
 from appfl.privacy.secure_aggregator import SecureAggregator
@@ -312,20 +313,10 @@ class FedAvgAggregator(BaseAggregator):
     def _average_buffer(self, local_models: Dict, name: str) -> torch.Tensor:
         """Average buffers equally, regardless of the client sample sizes."""
         buffer = self.global_state[name]
-        # Widen small integers before summing so even two clients cannot
-        # overflow a byte counter. Boolean addition already acts as logical OR.
-        dtype = buffer.dtype
-        if dtype in (torch.uint8, torch.int8, torch.int16, torch.int32):
-            dtype = torch.int64
-        total = torch.zeros_like(buffer, dtype=dtype)
+        total = buffer_zeros_like(buffer)
         for model in local_models.values():
             total.add_(model[name])
-
-        if dtype == torch.bool:
-            return total
-        if dtype == torch.int64:
-            return total.div_(len(local_models), rounding_mode="trunc").to(buffer.dtype)
-        return total.div_(len(local_models))
+        return buffer_mean(total, len(local_models), buffer.dtype)
 
     def _get_client_weights(
         self, local_models: Dict[Union[str, int], Union[Dict, OrderedDict]]

@@ -1,6 +1,7 @@
 import gc
 import torch
 from omegaconf import DictConfig
+from appfl.algorithm.aggregator._buffer import buffer_zeros_like, buffer_mean
 from appfl.algorithm.aggregator import FedAsyncAggregator
 from typing import Union, Dict, OrderedDict, Any, Optional
 from appfl.misc.memory_utils import clone_state_dict_optimized, optimize_memory_cleanup
@@ -81,8 +82,8 @@ class FedBuffAggregator(FedAsyncAggregator):
                     self.global_state[name].dtype == torch.int64
                     or self.global_state[name].dtype == torch.int32
                 ):
-                    self.global_state[name] = torch.div(self.step[name], self.K).type(
-                        self.global_state[name].dtype
+                    self.global_state[name] = buffer_mean(
+                        self.step[name], self.K, self.global_state[name].dtype
                     )
                 else:
                     self.global_state[name] = self.global_state[name] + self.step[name]
@@ -117,11 +118,11 @@ class FedBuffAggregator(FedAsyncAggregator):
             if self.optimize_memory:
                 with torch.no_grad():
                     for name in self.global_state:
-                        self.step[name] = torch.zeros_like(self.global_state[name])
+                        self.step[name] = buffer_zeros_like(self.global_state[name])
                 gc.collect()
             else:
                 for name in self.global_state:
-                    self.step[name] = torch.zeros_like(self.global_state[name])
+                    self.step[name] = buffer_zeros_like(self.global_state[name])
 
         if client_id not in self.client_step:
             self.client_step[client_id] = 0
