@@ -6,7 +6,7 @@ import numpy as np
 import torch.nn as nn
 from omegaconf import DictConfig
 from collections import OrderedDict
-from torch.utils.data import DataLoader, Dataset
+from torch.utils.data import DataLoader, Dataset, IterableDataset
 from typing import Any, Optional, Tuple
 from appfl.privacy import laplace_mechanism_output_perturb
 from appfl.algorithm.trainer.base_trainer import BaseTrainer
@@ -48,6 +48,9 @@ class ICEADMMTrainer(BaseTrainer):
             shuffle=self.train_configs.get("train_data_shuffle", True),
             num_workers=self.train_configs.get("num_workers", 0),
         )
+        has_val_data = self.val_dataset is not None and (
+            isinstance(self.val_dataset, IterableDataset) or len(self.val_dataset) > 0
+        )
         self.val_dataloader = (
             DataLoader(
                 self.val_dataset,
@@ -55,7 +58,7 @@ class ICEADMMTrainer(BaseTrainer):
                 shuffle=self.train_configs.get("val_data_shuffle", False),
                 num_workers=self.train_configs.get("num_workers", 0),
             )
-            if self.val_dataset is not None
+            if has_val_data
             else None
         )
 
@@ -121,9 +124,12 @@ class ICEADMMTrainer(BaseTrainer):
             self.logger.log_title(title)
 
         pre_val_interval = self.train_configs.get("pre_validation_interval", 1)
-        if do_pre_validation and (self.round + 1) % pre_val_interval == 0:
-            val_loss, val_accuracy = self._validate()
-            content = [self.round, "Y", " ", " ", " ", val_loss, val_accuracy]
+        if (
+            do_pre_validation
+            and (self.round + 1) % pre_val_interval == 0
+            and (scores := self._validate()) is not None
+        ):
+            content = [self.round, "Y", " ", " ", " ", *scores]
             if self.train_configs.mode == "epoch":
                 content.insert(1, 0)
             self.logger.log_content(content)
@@ -165,7 +171,7 @@ class ICEADMMTrainer(BaseTrainer):
                 )
                 train_accuracy = float(self.metric(target_true, target_pred))
                 if do_validation:
-                    val_loss, val_accuracy = self._validate()
+                    val_loss, val_accuracy = self._validate() or (" ", " ")
                 per_epoch_time = time.time() - start_time
                 self.logger.log_content(
                     [self.round, epoch, per_epoch_time, train_loss, train_accuracy]
@@ -216,7 +222,7 @@ class ICEADMMTrainer(BaseTrainer):
             )
             train_accuracy = float(self.metric(target_true, target_pred))
             if do_validation:
-                val_loss, val_accuracy = self._validate()
+                val_loss, val_accuracy = self._validate() or (" ", " ")
             per_step_time = time.time() - start_time
             self.logger.log_content(
                 [self.round, per_step_time, train_loss, train_accuracy]
@@ -430,10 +436,10 @@ class ICEADMMTrainer(BaseTrainer):
                 self.primal_states[name] - global_state[name]
             )
 
-    def _validate(self) -> Tuple[float, float]:
+    def _validate(self) -> Optional[Tuple[float, float]]:
         """
         Validate the model
-        :return: loss, accuracy
+        :return: loss and accuracy, or None if no batches were available
         """
         device = self.train_configs.get("device", "cpu")
         self.model.eval()
@@ -446,7 +452,10 @@ class ICEADMMTrainer(BaseTrainer):
                 val_loss += self.loss_fn(output, target).item()
                 target_true.append(target.detach().cpu().numpy())
                 target_pred.append(output.detach().cpu().numpy())
-        val_loss /= len(self.val_dataloader)
+        if not target_true:
+            self.model.train()
+            return None
+        val_loss /= len(target_true)
         val_accuracy = float(
             self.metric(np.concatenate(target_true), np.concatenate(target_pred))
         )

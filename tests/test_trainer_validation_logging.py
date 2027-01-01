@@ -5,7 +5,7 @@ import torch
 from omegaconf import OmegaConf
 from torch.utils.data import IterableDataset, Subset, TensorDataset
 
-from appfl.algorithm.trainer import VanillaTrainer
+from appfl.algorithm.trainer import ICEADMMTrainer, IIADMMTrainer, VanillaTrainer
 
 
 @pytest.mark.parametrize("mode", ["epoch", "step"])
@@ -79,7 +79,56 @@ def test_validation_stream_without_length(mode, empty):
     assert trainer.model.training
 
 
-def run_client(mode, pre, validate, shuffle, val_data):
+@pytest.mark.parametrize("trainer_cls", [ICEADMMTrainer, IIADMMTrainer])
+@pytest.mark.parametrize("mode", ["epoch", "step"])
+@pytest.mark.parametrize("estimate", [None, 2, 4])
+def test_admm_validation_uses_observed_batches(trainer_cls, mode, estimate):
+    class Stream(IterableDataset):
+        def __iter__(self):
+            for target in (1.0, 3.0):
+                yield torch.zeros(1), torch.tensor([target])
+
+        def __len__(self):
+            if estimate is None:
+                raise TypeError("No known length")
+            return estimate
+
+    _, logger, _ = run_client(mode, True, True, False, Stream(), trainer_cls)
+    # Both evaluations see two batches with losses 1 and 9.
+    index = logger.log_title.call_args.args[0].index("Val Loss")
+    losses = [call.args[0][index] for call in logger.log_content.call_args_list]
+    assert losses == [5.0, 5.0]
+
+
+@pytest.mark.parametrize("trainer_cls", [ICEADMMTrainer, IIADMMTrainer])
+@pytest.mark.parametrize("mode", ["epoch", "step"])
+@pytest.mark.parametrize("empty_first", [False, True])
+def test_admm_empty_validation_pass(trainer_cls, mode, empty_first):
+    class Stream(IterableDataset):
+        def __iter__(self):
+            if next(empty):
+                return
+            yield torch.zeros(1), torch.zeros(1)
+
+    empty = iter([empty_first, not empty_first])
+    trainer, logger, _ = run_client(mode, True, True, False, Stream(), trainer_cls)
+    rows = [call.args[0] for call in logger.log_content.call_args_list]
+    assert len(rows) == (1 if empty_first else 2)
+    assert rows[0][-2:] == [0.0, 1.0]
+    if not empty_first:
+        assert rows[-1][-2:] == [" ", " "]
+    assert trainer.model.training
+
+
+@pytest.mark.parametrize("trainer_cls", [ICEADMMTrainer, IIADMMTrainer])
+def test_admm_empty_shuffled_validation_split(trainer_cls):
+    empty = Subset(TensorDataset(torch.zeros(1, 1), torch.zeros(1, 1)), [])
+    _, logger, _ = run_client("epoch", True, True, True, empty, trainer_cls)
+    assert "Val Loss" not in logger.log_title.call_args.args[0]
+    assert logger.log_content.call_count == 1
+
+
+def run_client(mode, pre, validate, shuffle, val_data, trainer_cls=VanillaTrainer):
     logger = Mock()
     config = OmegaConf.create(
         {
@@ -92,12 +141,12 @@ def run_client(mode, pre, validate, shuffle, val_data):
             "do_validation": validate,
             "val_data_shuffle": shuffle,
             "val_batch_size": 1,
-            "enable_wandb": True,
+            "enable_wandb": trainer_cls is VanillaTrainer,
             "wandb_logging_id": "site",
         }
     )
     with patch("appfl.algorithm.trainer.vanilla_trainer.wandb") as tracker:
-        trainer = VanillaTrainer(
+        trainer = trainer_cls(
             model=torch.nn.Linear(1, 1, bias=False),
             loss_fn=torch.nn.MSELoss(),
             metric=lambda y, pred: (y == pred).mean(),
@@ -106,6 +155,8 @@ def run_client(mode, pre, validate, shuffle, val_data):
             train_configs=config,
             logger=logger,
         )
+        if trainer_cls in (ICEADMMTrainer, IIADMMTrainer):
+            trainer.set_weight()
         trainer.train()
 
     return trainer, logger, [call.args[0] for call in tracker.log.call_args_list]
