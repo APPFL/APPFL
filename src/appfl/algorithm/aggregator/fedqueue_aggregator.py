@@ -1,6 +1,7 @@
 import gc
 import torch
 from omegaconf import DictConfig
+from appfl.algorithm.aggregator._buffer import buffer_zeros_like, buffer_mean
 from appfl.algorithm.aggregator import BaseAggregator
 from typing import Optional, Any, Union, Dict, OrderedDict
 from appfl.misc.memory_utils import (
@@ -98,16 +99,15 @@ class FedQueueAggregator(BaseAggregator):
                         or self.global_state[name].dtype == torch.int32
                     ):
                         if i == 0:
-                            self.global_state[name] = torch.zeros_like(
+                            self.global_state[name] = buffer_zeros_like(
                                 local_model[name]
                             )
-                        self.global_state[name] = safe_inplace_operation(
-                            self.global_state[name], "add", local_model[name]
-                        )
+                        self.global_state[name].add_(local_model[name])
                         if i == num_clients - 1:
-                            # Safe division with dtype preservation
-                            self.global_state[name] = safe_inplace_operation(
-                                self.global_state[name], "div", num_clients
+                            self.global_state[name] = buffer_mean(
+                                self.global_state[name],
+                                num_clients,
+                                local_model[name].dtype,
                             )
                     else:
                         if gradient_based:

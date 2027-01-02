@@ -1,6 +1,7 @@
 import gc
 import torch
 from omegaconf import DictConfig
+from appfl.algorithm.aggregator._buffer import buffer_zeros_like, buffer_mean
 from appfl.algorithm.aggregator import FedAsyncAggregator
 from typing import Union, Dict, OrderedDict, Any, Optional
 from appfl.misc.memory_utils import clone_state_dict_optimized, optimize_memory_cleanup
@@ -21,6 +22,11 @@ class FedBuffAggregator(FedAsyncAggregator):
         super().__init__(model, aggregator_configs, logger)
         self.buff_size = 0
         self.K = self.aggregator_configs.K
+
+    def _is_buffer(self, name: str) -> bool:
+        if self.named_parameters is not None and name not in self.named_parameters:
+            return True
+        return self.global_state[name].dtype in (torch.int32, torch.int64)
 
     def aggregate(
         self,
@@ -74,15 +80,9 @@ class FedBuffAggregator(FedAsyncAggregator):
         self.buff_size += 1
         if self.buff_size == self.K:
             for name in self.global_state:
-                if (
-                    self.named_parameters is not None
-                    and name not in self.named_parameters
-                ) or (
-                    self.global_state[name].dtype == torch.int64
-                    or self.global_state[name].dtype == torch.int32
-                ):
-                    self.global_state[name] = torch.div(self.step[name], self.K).type(
-                        self.global_state[name].dtype
+                if self._is_buffer(name):
+                    self.global_state[name] = buffer_mean(
+                        self.step[name], self.K, self.global_state[name].dtype
                     )
                 else:
                     self.global_state[name] = self.global_state[name] + self.step[name]
@@ -112,16 +112,17 @@ class FedBuffAggregator(FedAsyncAggregator):
         """
         Compute changes to the global model after the aggregation.
         """
-        # Memory optimization: Efficient step initialization at buffer start
         if self.buff_size == 0:
+            # Widen buffer sums only. Parameter updates keep the model dtype.
+            with torch.no_grad():
+                for name, tensor in self.global_state.items():
+                    self.step[name] = (
+                        buffer_zeros_like(tensor)
+                        if self._is_buffer(name)
+                        else torch.zeros_like(tensor)
+                    )
             if self.optimize_memory:
-                with torch.no_grad():
-                    for name in self.global_state:
-                        self.step[name] = torch.zeros_like(self.global_state[name])
                 gc.collect()
-            else:
-                for name in self.global_state:
-                    self.step[name] = torch.zeros_like(self.global_state[name])
 
         if client_id not in self.client_step:
             self.client_step[client_id] = 0
@@ -145,12 +146,7 @@ class FedBuffAggregator(FedAsyncAggregator):
         )
 
         for name in self.global_state:
-            if self.named_parameters is not None and name not in self.named_parameters:
-                self.step[name] += local_model[name]
-            elif (
-                self.global_state[name].dtype == torch.int64
-                or self.global_state[name].dtype == torch.int32
-            ):
+            if self._is_buffer(name):
                 self.step[name] += local_model[name]
             else:
                 self.step[name] += (
