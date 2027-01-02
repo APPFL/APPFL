@@ -145,3 +145,25 @@ def test_registered_integer_buffers(optimize_memory, chunked):
     )
     torch.testing.assert_close(result["mask"], torch.tensor([True, True]))
     torch.testing.assert_close(result["weight"], torch.full((2, 2), 2.5))
+
+
+@pytest.mark.parametrize("optimize_memory", [False, True])
+@pytest.mark.parametrize("chunked", [False, True])
+def test_half_precision_batchnorm_variance(optimize_memory, chunked):
+    model = torch.nn.BatchNorm1d(1).half()
+    aggregator = _aggregator(model, optimize_memory, "sample_size")
+    models = {}
+    # Both variances and their mean fit in float16, but their sum does not.
+    for client, variance in [("a", 32000.0), ("b", 48000.0)]:
+        state = copy.deepcopy(model.state_dict())
+        state["running_var"].fill_(variance)
+        models[client] = state
+
+    if chunked:
+        result = _aggregate_chunks(aggregator, models, 8)
+    else:
+        result = aggregator.aggregate(models)
+
+    expected = torch.tensor([40000.0], dtype=torch.float16)
+    torch.testing.assert_close(result["running_var"], expected)
+    torch.testing.assert_close(aggregator.model.running_var, expected)

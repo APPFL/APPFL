@@ -1,4 +1,4 @@
-"""Integer buffers are averaged independently of client weighting."""
+"""Registered buffers are averaged independently of client weighting."""
 
 import pytest
 import torch
@@ -21,8 +21,10 @@ from appfl.algorithm.aggregator import (
         (FedBuffAggregator, False),
     ],
 )
-def test_async_integer_buffers(aggregator_cls, optimize_memory):
-    model = torch.nn.Linear(1, 1, bias=False)
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16])
+def test_async_registered_buffers(aggregator_cls, optimize_memory, dtype):
+    model = torch.nn.Linear(1, 1, bias=False).to(dtype)
+    model.register_buffer("variance", torch.zeros(1, dtype=dtype))
     model.register_buffer("enabled", torch.tensor([1], dtype=torch.uint8))
     model.register_buffer("counter", torch.tensor([0], dtype=torch.uint8))
     model.register_buffer("offset", torch.tensor([0], dtype=torch.int16))
@@ -38,6 +40,7 @@ def test_async_integer_buffers(aggregator_cls, optimize_memory):
         server.set_client_sample_size(client, 1 + 2 * client)
         state = {k: v.clone() for k, v in model.state_dict().items()}
         state["weight"].fill_(1.0 + 2 * client)
+        state["variance"].fill_(32000.0 + 16000.0 * client)
         state["counter"].fill_(200 + 2 * client)
         state["offset"].fill_(-30000 - 3 * client)
         state["mask"][client] = True
@@ -53,7 +56,10 @@ def test_async_integer_buffers(aggregator_cls, optimize_memory):
 
     # Only FedQueue uses the reported sample sizes with these settings.
     expected = 2.5 if aggregator_cls is FedQueueAggregator else 2.0
-    torch.testing.assert_close(result["weight"], torch.tensor([[expected]]))
+    torch.testing.assert_close(
+        result["weight"], torch.tensor([[expected]], dtype=dtype)
+    )
+    torch.testing.assert_close(result["variance"], torch.tensor([40000.0], dtype=dtype))
     torch.testing.assert_close(result["enabled"], torch.tensor([1], dtype=torch.uint8))
     torch.testing.assert_close(
         result["counter"], torch.tensor([201], dtype=torch.uint8)

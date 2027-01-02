@@ -8,6 +8,9 @@ def buffer_zeros_like(buffer: torch.Tensor) -> torch.Tensor:
     dtype = buffer.dtype
     if dtype in (torch.uint8, torch.int8, torch.int16, torch.int32):
         dtype = torch.int64
+    elif dtype == torch.float16:
+        # A finite BatchNorm variance can overflow when summed across clients.
+        dtype = torch.float32
     return torch.zeros_like(buffer, dtype=dtype)
 
 
@@ -17,4 +20,4 @@ def buffer_mean(total: torch.Tensor, count: int, dtype: torch.dtype) -> torch.Te
         return total
     if total.dtype == torch.int64:
         return total.div_(count, rounding_mode="trunc").to(dtype)
-    return total.div_(count)
+    return total.div_(count).to(dtype)
