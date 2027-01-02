@@ -304,6 +304,31 @@ def test_staleness_matches_aggregator_view():
     assert min(recorded) == 0  # a freshly dispatched client is not stale
 
 
+def test_buffered_staleness_counts_model_updates():
+    class BufferedServer(_FakeServer):
+        def __init__(self, target_epochs):
+            super().__init__(target_epochs)
+            self.scheduler.aggregator = Mock(global_step=0)
+
+        def global_update(self, *args, **kwargs):
+            result = super().global_update(*args, **kwargs)
+            if self.scheduler.epochs % 2 == 0:
+                self.scheduler.aggregator.global_step += 1
+            return result
+
+    # Five uploads arrive while the slower client trains. Only two flushes
+    # change its model version. Its own upload then triggers the third flush.
+    driver = _make_driver(2, 2, [1.0, 5.5], target=7, server_cls=BufferedServer)
+    driver.logger.log_content = Mock()
+    driver.run()
+
+    rows = [call.args[0] for call in driver.logger.log_content.call_args_list]
+    expected = [0, 0, 0, 0, 0, 2, 1]
+    assert [r["staleness"] for r in driver.history] == expected
+    assert [r["staleness"] for r in rows if r["event"] == "DONE"] == expected
+    assert [r["epoch"] for r in driver.history] == list(range(1, 8))
+
+
 def test_idle_client_is_not_stale():
     """With only one client in flight, nothing can land mid-training."""
     d = _make_driver(
