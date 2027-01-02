@@ -29,17 +29,21 @@ def get_b2ai_voice(client_id: int, dataset_path: str, **kwargs):
             "client_4 is reserved for validation. Use client_id 0 through 3 for training."
         )
 
-    # Load training data for this client (all recordings used for training)
     train_path = os.path.join(dataset_path, f"client_{client_id}", "data.npz")
-    train_cache = np.load(train_path)
-    X_train = train_cache["X"].astype(np.float32)  # (N, 402)
-    y_train = train_cache["y"].astype(np.int64)  # (N,)
-
-    # Load shared validation set from multi-cohort / controls (client_4)
     val_path = os.path.join(dataset_path, "client_4", "data.npz")
-    val_cache = np.load(val_path)
-    X_val = val_cache["X"].astype(np.float32)
-    y_val = val_cache["y"].astype(np.int64)
+    with np.load(train_path) as train_cache, np.load(val_path) as val_cache:
+        # The partition script saves an ID per recording. IDs are optional.
+        if "pids" in train_cache.files and "pids" in val_cache.files:
+            if np.intersect1d(train_cache["pids"], val_cache["pids"]).size:
+                raise ValueError(
+                    "Training and validation share participants. "
+                    "Regenerate both partitions together."
+                )
+
+        X_train = train_cache["X"].astype(np.float32)  # (N, 402)
+        y_train = train_cache["y"].astype(np.int64)  # (N,)
+        X_val = val_cache["X"].astype(np.float32)
+        y_val = val_cache["y"].astype(np.int64)
 
     # Normalize using train statistics only
     mean = X_train.mean(axis=0)
