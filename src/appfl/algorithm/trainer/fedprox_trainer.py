@@ -82,7 +82,11 @@ class FedProxTrainer(VanillaTrainer):
 
         if self._global_params_device is not None and self.mu > 0:
             prox = torch.tensor(0.0, device=device)
-            for name, param in self.model.named_parameters():
+            # The anchor was saved before VanillaTrainer added DataParallel.
+            model = self.model
+            if self.device_config["device_type"] == "gpu-multi":
+                model = model.module
+            for name, param in model.named_parameters():
                 if name in self._global_params_device:
                     prox = prox + torch.sum(
                         (param - self._global_params_device[name]) ** 2
