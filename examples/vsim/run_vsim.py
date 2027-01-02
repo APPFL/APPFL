@@ -10,6 +10,7 @@ Run from the examples/ directory (relative ./resources paths in the config):
 
 import argparse
 import json
+import math
 import os
 import random
 from datetime import datetime
@@ -130,9 +131,10 @@ def log_global_accuracy(history, mode, logger):
         curve = " ".join(f"e{e}:{a:.1f}" for e, a in scores)
         logger.info(f"GLOBAL val_accuracy curve -> {curve}")
     last_step, last_score = scores[-1]
+    maximum = max((a for _, a in scores if math.isfinite(a)), default=math.nan)
     logger.info(
         f"GLOBAL last evaluated {step}={last_step} | "
-        f"val_accuracy={last_score:.2f} | max={max(a for _, a in scores):.2f}"
+        f"val_accuracy={last_score:.2f} | max={maximum:.2f}"
     )
 
 
