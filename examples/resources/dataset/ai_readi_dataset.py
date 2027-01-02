@@ -1,4 +1,8 @@
+import hashlib
+import json
 import os
+from tempfile import TemporaryDirectory
+
 from torch.utils.data import Dataset
 import torchvision.transforms as T
 from PIL import Image
@@ -32,23 +36,39 @@ class RetinopathyDataset(Dataset):
         self.transform = transform
         self.label_col = label_col
         self.data_path = data_path
-        self.preload = []
-        if preload:
-            partition = self.df["partition"][0]
-            if partition == "train":
-                npsavfn = f"{data_path}{partition}{client_id}.npy"
-            else:
-                npsavfn = f"{data_path}{partition}.npy"
-            if os.path.isfile(npsavfn):
-                self.preload = np.load(npsavfn)
-            else:
-                for i in tqdm(range(0, len(self.df))):
-                    row = self.df.iloc[i]
-                    img_path = f"{data_path}" + row["file_path"]
-                    image = Image.open(img_path).convert("RGB").resize((224, 224))
-                    self.preload.append(image)
-                self.preload = np.asarray(self.preload)
-                np.save(npsavfn, self.preload)
+        self.preload = (
+            self._preload_images(client_id) if preload and len(self.df) else []
+        )
+
+    def _read_image(self, filename):
+        with Image.open(self.data_path + filename) as image:
+            return image.convert("RGB").resize((224, 224))
+
+    def _preload_images(self, client_id):
+        split = self.df["partition"].iloc[0]
+        if split == "train":
+            split = f"train{client_id}"
+        cache = os.path.join(self.data_path, f"aireadi_{split}.npz")
+
+        # Sampling and partitioning can change both the files and their order.
+        # Labels always come from the current dataframe.
+        paths = self.df["file_path"].tolist()
+        digest = hashlib.sha256(json.dumps(paths).encode()).hexdigest()
+        if os.path.isfile(cache):
+            with np.load(cache, allow_pickle=False) as saved:
+                if saved["paths_digest"].item() == digest:
+                    return saved["images"]
+
+        images = np.empty((len(paths), 224, 224, 3), dtype=np.uint8)
+        for i, filename in enumerate(tqdm(paths)):
+            images[i] = self._read_image(filename)
+
+        # Other clients may be reading the shared validation cache.
+        with TemporaryDirectory(dir=self.data_path) as tmp:
+            staged = os.path.join(tmp, "images.npz")
+            np.savez(staged, paths_digest=digest, images=images)
+            os.replace(staged, cache)
+        return images
 
     def __len__(self):
         return len(self.df)
@@ -60,9 +80,7 @@ class RetinopathyDataset(Dataset):
         if len(self.preload) > 0:
             image = Image.fromarray(self.preload[idx])
         else:
-            img_path = self.data_path + row["file_path"]
-            # load the image
-            image = Image.open(img_path).convert("RGB").resize((224, 224))
+            image = self._read_image(row["file_path"])
 
         # apply transforms
         if self.transform:
@@ -90,6 +108,10 @@ def get_ai_readi(
     It expects data to be in working directory {WORKING_DIR}/cfp_images
     sampling_factor: 0.0 - 1.0
     Note: there should be a labels.tsv in the data directory mentioned above
+
+    Preloading reuses images when the file paths and their order match.
+    If you replace images at the same paths, remove the corresponding
+    aireadi_*.npz caches before loading again.
     """
     tsv_path = os.getcwd() + "/" + data_path + "labels.tsv"
     df = pd.read_csv(tsv_path, sep="\t")
