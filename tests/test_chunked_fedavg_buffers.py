@@ -167,3 +167,25 @@ def test_half_precision_batchnorm_variance(optimize_memory, chunked):
     expected = torch.tensor([40000.0], dtype=torch.float16)
     torch.testing.assert_close(result["running_var"], expected)
     torch.testing.assert_close(aggregator.model.running_var, expected)
+
+
+@pytest.mark.parametrize("chunked", [False, True])
+def test_bfloat16_batchnorm_mean(chunked):
+    model = torch.nn.BatchNorm1d(1).bfloat16()
+    aggregator = _aggregator(model, True, "sample_size")
+    aggregator.set_client_sample_size("c", 4)
+    models = {}
+    # In bfloat16, 1 + 1/256 rounds to 1 before the last client adds -1.
+    for client, mean in [("a", 1.0), ("b", 1 / 256), ("c", -1.0)]:
+        state = copy.deepcopy(model.state_dict())
+        state["running_mean"].fill_(mean)
+        models[client] = state
+
+    if chunked:
+        result = _aggregate_chunks(aggregator, models, 8)
+    else:
+        result = aggregator.aggregate(models)
+
+    expected = torch.tensor([1 / 256 / 3], dtype=torch.bfloat16)
+    torch.testing.assert_close(result["running_mean"], expected)
+    torch.testing.assert_close(aggregator.model.running_mean, expected)

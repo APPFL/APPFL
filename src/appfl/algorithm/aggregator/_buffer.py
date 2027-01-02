@@ -8,8 +8,8 @@ def buffer_zeros_like(buffer: torch.Tensor) -> torch.Tensor:
     dtype = buffer.dtype
     if dtype in (torch.uint8, torch.int8, torch.int16, torch.int32):
         dtype = torch.int64
-    elif dtype == torch.float16:
-        # A finite BatchNorm variance can overflow when summed across clients.
+    elif dtype in (torch.float16, torch.bfloat16):
+        # Widen low-precision sums to reduce overflow and rounding error.
         dtype = torch.float32
     return torch.zeros_like(buffer, dtype=dtype)
 
