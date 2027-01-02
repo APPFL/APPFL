@@ -77,6 +77,37 @@ def test_integer_buffers_keep_their_dtype(aggregator):
     assert result.item() == 5  # 5.5 truncated by the cast back to int
 
 
+@pytest.mark.parametrize("explicit", [False, True])
+def test_batch_counts_agree_at_every_node(aggregator, explicit):
+    # All ten nodes see the same models, just in different orders.
+    counts = [1, 1, 1, 1, 1, 2, 3, 3, 3, 4]
+    models = {
+        str(i): {"num_batches_tracked": torch.tensor(n)} for i, n in enumerate(counts)
+    }
+    weights = dict.fromkeys(models, 0.1) if explicit else None
+    for node, local in models.items():
+        peers = {k: v for k, v in models.items() if k != node}
+        for order in (peers, dict(reversed(list(peers.items())))):
+            result = aggregator.aggregate(local, order, node, mixing_weights=weights)
+            assert result["num_batches_tracked"].item() == 2
+
+
+def test_integer_buffers_respect_unequal_weights(aggregator):
+    local = {"n": torch.tensor(1)}
+    peers = {"B": {"n": torch.tensor(9)}}
+    weights = {"A": 3.0, "B": 1.0}
+    result = aggregator.aggregate(local, peers, "A", mixing_weights=weights)
+    assert result["n"].item() == 3
+
+
+def test_integer_mean_handles_large_and_negative_values(aggregator):
+    low, high = torch.iinfo(torch.int64).min, torch.iinfo(torch.int64).max
+    local = {"n": torch.tensor([low, high, low, -7])}
+    peer = {"n": torch.tensor([low, high - 2, high, -4])}
+    result = aggregator.aggregate(local, [peer], "A")
+    assert torch.equal(result["n"], torch.tensor([low, high - 1, 0, -5]))
+
+
 def test_every_parameter_is_mixed_not_just_the_first(aggregator):
     local = {"a": torch.zeros(2), "b": torch.ones(3)}
     peers = {"B": {"a": torch.full((2,), 4.0), "b": torch.full((3,), 3.0)}}
