@@ -899,9 +899,6 @@ def column_based_partition_df(
     Returns:
         List[pd.DataFrame]: A list of dataframes, each corresponding to one client's partition.
     """
-    if random_seed is not None:
-        random.seed(random_seed)
-
     # group by class, one partition per unique class initially
     grouped = train_df.groupby(partition_col)
     partitions = [group.copy() for _, group in grouped]
@@ -926,16 +923,24 @@ def column_based_partition_df(
             client_dfs.append(client_df)
 
     else:
-        # split the largest partitions until we reach #clients or can't split further
+        # Keep the existing split sizes independent of which rows are sampled.
+        size_rng = random.Random(random_seed)
+        row_rng = np.random.default_rng(
+            None if random_seed is None else abs(random_seed)
+        )
         while len(partitions) < num_clients:
             largest_idx = max(range(len(partitions)), key=lambda i: len(partitions[i]))
             largest_df = partitions[largest_idx]
             size = len(largest_df)
             if size <= 1:
                 break
-            split_size = random.randint(1, size - 1)
-            subset_a = largest_df.sample(n=split_size, replace=False, random_state=None)
-            subset_b = largest_df.drop(subset_a.index)
+            split_size = size_rng.randint(1, size - 1)
+            positions = row_rng.choice(size, size=split_size, replace=False)
+            # Index labels can repeat, so take the complement by position too.
+            remaining = np.ones(size, dtype=bool)
+            remaining[positions] = False
+            subset_a = largest_df.iloc[positions]
+            subset_b = largest_df.iloc[remaining]
             partitions.pop(largest_idx)
             partitions.append(subset_a)
             partitions.append(subset_b)
