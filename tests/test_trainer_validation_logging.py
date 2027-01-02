@@ -142,11 +142,35 @@ def test_training_after_inference(mode, val_size):
     assert model.num_batches_tracked.item() == 1
 
 
-def test_training_keeps_frozen_batch_norm_in_eval_mode():
+@pytest.mark.parametrize(
+    "pre, rows", [(True, None), (True, 0), (True, 1), (False, 0), (False, 1)]
+)
+def test_training_keeps_frozen_batch_norm_in_eval_mode(pre, rows):
+    class Stream(IterableDataset):
+        def __iter__(self):
+            for _ in range(rows):
+                yield torch.ones(1), torch.zeros(1)
+
     model = torch.nn.Sequential(torch.nn.BatchNorm1d(1), torch.nn.Linear(1, 1))
     model[0].eval()
-    run_client("step", True, False, False, None, model=model)
+    data = None if rows is None else Stream()
+    run_client("step", pre, not pre, False, data, model=model)
+    assert model.training and model[1].training
+    assert not model[0].training
     assert model[0].num_batches_tracked.item() == 0
+
+
+def test_validation_restores_layer_modes_on_error():
+    class BrokenStream(IterableDataset):
+        def __iter__(self):
+            raise RuntimeError("validation failed")
+
+    model = torch.nn.Sequential(torch.nn.BatchNorm1d(1), torch.nn.Linear(1, 1))
+    model[0].eval()
+    with pytest.raises(RuntimeError, match="validation failed"):
+        run_client("epoch", True, False, False, BrokenStream(), model=model)
+    assert model.training and model[1].training
+    assert not model[0].training
 
 
 def run_client(

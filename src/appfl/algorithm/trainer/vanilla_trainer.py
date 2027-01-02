@@ -587,8 +587,22 @@ class VanillaTrainer(BaseTrainer):
         Validate the model
         :return: loss and accuracy, or None if no batches were available
         """
+        # A training model can have frozen layers in eval mode.
+        modes = [
+            (module, module.training)
+            for _, module in self.model.named_modules(remove_duplicate=False)
+        ]
+        try:
+            self.model.eval()
+            return self._validation_scores()
+        finally:
+            # train() recurses, so restore parents before their children.
+            for module, training in modes:
+                if module.training != training:
+                    module.train(training)
+
+    def _validation_scores(self) -> Optional[Tuple[float, float]]:
         device = self.device
-        self.model.eval()
         val_loss = 0
         with torch.no_grad():
             target_pred, target_true = [], []
@@ -599,13 +613,11 @@ class VanillaTrainer(BaseTrainer):
                 target_true.append(target.detach().cpu().numpy())
                 target_pred.append(output.detach().cpu().numpy())
         if not target_true:
-            self.model.train()
             return None
         val_loss /= len(target_true)
         val_accuracy = float(
             self.metric(np.concatenate(target_true), np.concatenate(target_pred))
         )
-        self.model.train()
         return val_loss, val_accuracy
 
     def _train_batch(
