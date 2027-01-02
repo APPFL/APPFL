@@ -7,7 +7,7 @@ import numpy as np
 from torch.nn import Module
 from omegaconf import DictConfig
 from typing import Tuple, Dict, Optional, Any
-from torch.utils.data import Dataset, DataLoader
+from torch.utils.data import Dataset, DataLoader, IterableDataset
 from appfl.privacy import (
     SecureAggregator,
     laplace_mechanism_output_perturb,
@@ -78,6 +78,10 @@ class VanillaTrainer(BaseTrainer):
             num_workers=self.train_configs.get("num_workers", 0),
             drop_last=self.train_configs.get("train_drop_last", False),
         )
+        # A stream's length can be unknown or just an estimate.
+        has_val_data = self.val_dataset is not None and (
+            isinstance(self.val_dataset, IterableDataset) or len(self.val_dataset) > 0
+        )
         self.val_dataloader = (
             DataLoader(
                 self.val_dataset,
@@ -85,7 +89,7 @@ class VanillaTrainer(BaseTrainer):
                 shuffle=self.train_configs.get("val_data_shuffle", False),
                 num_workers=self.train_configs.get("num_workers", 0),
             )
-            if self.val_dataset is not None
+            if has_val_data
             else None
         )
         if (
@@ -118,6 +122,7 @@ class VanillaTrainer(BaseTrainer):
             be fractional to place several points inside a single round, e.g. one per
             local epoch.
         """
+        metrics = {key: value for key, value in metrics.items() if value is not None}
         wandb.log({**metrics, self._WANDB_STEP_METRIC: round_value})
 
     def train(self, **kwargs):
@@ -152,6 +157,10 @@ class VanillaTrainer(BaseTrainer):
                 )
             else:
                 self.model_prev = copy.deepcopy(self.model.state_dict())
+
+        # A client may run inference between rounds and skip pre-validation.
+        if not self.model.training:
+            self.model.train()
 
         # Configure model for possible DataParallel
         self.model = apply_model_device(self.model, self.device_config, self.device)
@@ -206,8 +215,8 @@ class VanillaTrainer(BaseTrainer):
                 self.logger.info(
                     f"Round {self.round} Pre-Validation skipped (secure aggregation enabled)"
                 )
-            else:
-                val_loss, val_accuracy = self._validate()
+            elif (scores := self._validate()) is not None:
+                val_loss, val_accuracy = scores
                 self.val_results["pre_val_loss"] = val_loss
                 self.val_results["pre_val_accuracy"] = val_accuracy
                 content = [self.round, "Y", " ", " ", " ", val_loss, val_accuracy]
@@ -270,8 +279,9 @@ class VanillaTrainer(BaseTrainer):
                     np.concatenate(target_pred),
                 )
                 train_accuracy = float(self.metric(target_true, target_pred))
-                if do_validation:
-                    val_loss, val_accuracy = self._validate()
+                scores = self._validate() if do_validation else None
+                val_loss, val_accuracy = scores or (None, None)
+                if scores is not None:
                     if "val_loss" not in self.val_results:
                         self.val_results["val_loss"] = []
                         self.val_results["val_accuracy"] = []
@@ -299,8 +309,7 @@ class VanillaTrainer(BaseTrainer):
                             per_epoch_time,
                             train_loss,
                             train_accuracy,
-                            val_loss,
-                            val_accuracy,
+                            *(scores or (" ", " ")),
                         ]
                         if not do_pre_validation
                         else [
@@ -310,8 +319,7 @@ class VanillaTrainer(BaseTrainer):
                             per_epoch_time,
                             train_loss,
                             train_accuracy,
-                            val_loss,
-                            val_accuracy,
+                            *(scores or (" ", " ")),
                         ]
                     )
                 )
@@ -361,8 +369,9 @@ class VanillaTrainer(BaseTrainer):
                 np.concatenate(target_pred),
             )
             train_accuracy = float(self.metric(target_true, target_pred))
-            if do_validation:
-                val_loss, val_accuracy = self._validate()
+            scores = self._validate() if do_validation else None
+            val_loss, val_accuracy = scores or (None, None)
+            if scores is not None:
                 self.val_results["val_loss"] = val_loss
                 self.val_results["val_accuracy"] = val_accuracy
             per_step_time = time.time() - start_time
@@ -392,8 +401,7 @@ class VanillaTrainer(BaseTrainer):
                         per_step_time,
                         train_loss,
                         train_accuracy,
-                        val_loss,
-                        val_accuracy,
+                        *(scores or (" ", " ")),
                     ]
                     if not do_pre_validation
                     else [
@@ -402,8 +410,7 @@ class VanillaTrainer(BaseTrainer):
                         per_step_time,
                         train_loss,
                         train_accuracy,
-                        val_loss,
-                        val_accuracy,
+                        *(scores or (" ", " ")),
                     ]
                 )
             )
@@ -575,13 +582,27 @@ class VanillaTrainer(BaseTrainer):
                 "Number of local steps must be specified"
             )
 
-    def _validate(self) -> Tuple[float, float]:
+    def _validate(self) -> Optional[Tuple[float, float]]:
         """
         Validate the model
-        :return: loss, accuracy
+        :return: loss and accuracy, or None if no batches were available
         """
+        # A training model can have frozen layers in eval mode.
+        modes = [
+            (module, module.training)
+            for _, module in self.model.named_modules(remove_duplicate=False)
+        ]
+        try:
+            self.model.eval()
+            return self._validation_scores()
+        finally:
+            # train() recurses, so restore parents before their children.
+            for module, training in modes:
+                if module.training != training:
+                    module.train(training)
+
+    def _validation_scores(self) -> Optional[Tuple[float, float]]:
         device = self.device
-        self.model.eval()
         val_loss = 0
         with torch.no_grad():
             target_pred, target_true = [], []
@@ -591,11 +612,12 @@ class VanillaTrainer(BaseTrainer):
                 val_loss += self.loss_fn(output, target).item()
                 target_true.append(target.detach().cpu().numpy())
                 target_pred.append(output.detach().cpu().numpy())
-        val_loss /= len(self.val_dataloader)
+        if not target_true:
+            return None
+        val_loss /= len(target_true)
         val_accuracy = float(
             self.metric(np.concatenate(target_true), np.concatenate(target_pred))
         )
-        self.model.train()
         return val_loss, val_accuracy
 
     def _train_batch(
