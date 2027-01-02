@@ -17,6 +17,17 @@ from typing import Dict, List, Optional
 from .base_sim_driver import BaseSimDriver
 
 
+def last_client_accuracy(value) -> Optional[float]:
+    """Return the last measured score for one upload, or None if unmeasured."""
+    # VanillaTrainer reports a scalar in step mode and a list in epoch mode.
+    if isinstance(value, list):
+        for score in reversed(value):
+            if isinstance(score, (int, float)):
+                return score
+        return None
+    return value if isinstance(value, (int, float)) else None
+
+
 class AsyncSimDriver(BaseSimDriver):
     """Virtual-time asynchronous FL simulation driver.
 
@@ -59,6 +70,12 @@ class AsyncSimDriver(BaseSimDriver):
     def _cur_epoch(self) -> int:
         """Return the current global epoch count."""
         return self.server.scheduler.get_num_global_epochs()
+
+    def _model_version(self) -> int:
+        """FedBuff advances the model only when its buffer fills."""
+        aggregator = getattr(self.server.scheduler, "aggregator", None)
+        step = getattr(aggregator, "global_step", None)
+        return step if isinstance(step, int) else self._cur_epoch()
 
     def _training_finished(self) -> bool:
         """Check whether the target number of global updates has been reached."""
@@ -132,7 +149,7 @@ class AsyncSimDriver(BaseSimDriver):
             self._push(ready_at, "train_start", cid)
             return
 
-        epoch_dispatch = self._cur_epoch()
+        model_version = self._model_version()
 
         # --- ACTUAL TRAINING ---
         client = self.clients[cid]
@@ -157,7 +174,7 @@ class AsyncSimDriver(BaseSimDriver):
             "local_model": local_model,
             "meta": meta,
             "dispatch_time": dispatch_time,
-            "epoch_dispatch": epoch_dispatch,
+            "model_version": model_version,
             "duration": dur,
             "compute_time": comp,
             "comm_time": comm,
@@ -192,9 +209,8 @@ class AsyncSimDriver(BaseSimDriver):
 
         local_model = self._to_cpu(p["local_model"])
 
-        # Captured before the update: `global_update` increments the epoch counter,
-        # so reading it afterwards would make staleness 0 impossible.
-        epoch_before = self._cur_epoch()
+        # Exclude any model update triggered by this upload.
+        staleness = self._model_version() - p["model_version"]
 
         global_model = self.server.global_update(
             client_id=cid, local_model=local_model, blocking=False, **meta
@@ -203,7 +219,6 @@ class AsyncSimDriver(BaseSimDriver):
             global_model = global_model.result()
 
         epoch_now = self._cur_epoch()
-        staleness = epoch_before - p["epoch_dispatch"]
         self.active.discard(cid)
 
         comm_bytes = p["comm_bytes"]
@@ -222,6 +237,7 @@ class AsyncSimDriver(BaseSimDriver):
             < 1e-9,
             "comm_bytes": comm_bytes,
         }
+        score = last_client_accuracy(val_acc)
         self.logger.log_content(
             {
                 "vtime": completion_time,
@@ -229,7 +245,7 @@ class AsyncSimDriver(BaseSimDriver):
                 "client": cid,
                 "epoch": epoch_now,
                 "staleness": staleness,
-                "val_acc": val_acc if isinstance(val_acc, (int, float)) else "-",
+                "val_acc": score if score is not None else "-",
             }
         )
 

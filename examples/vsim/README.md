@@ -135,6 +135,16 @@ arrival time `vtime`, the client `cid`, the global `epoch` after aggregation,
 `server_configs` has a `val_data_configs` block; records at evaluated epochs
 then also hold `global_val_accuracy` and `global_val_loss`.
 
+`staleness` counts model updates between download and arrival. With FedBuff,
+the scheduler advances `epoch` on every upload, but the model changes only
+when the buffer fills. An upload that fills the buffer does not count its
+own update toward its staleness.
+
+In async mode, each `DONE` row shows the client's last measured validation
+accuracy for that upload. The summary reports the last and highest of those
+scores, skipping uploads without a score. If a client validates after each
+local epoch, the saved history keeps the full list.
+
 `plot_timeline.py` draws an async history as a per-client timeline: compute and
 communication bars, aggregation marks, global-eval lines, and the global
 accuracy curve underneath. Next to the main figure it writes a `_zoom` view of
