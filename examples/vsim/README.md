@@ -136,10 +136,13 @@ arrival time `vtime`, the client `cid`, the global `epoch` after aggregation,
 then also hold `global_val_accuracy` and `global_val_loss`.
 
 `plot_timeline.py` draws an async history as a per-client timeline: compute and
-communication bars, aggregation marks, global-eval lines, and the global
-accuracy curve underneath. Next to the main figure it writes a `_zoom` view of
-the first 5 virtual seconds. Pass `--max_vt T` to plot only the first `T`
-seconds instead.
+communication bars, upload marks, and global evaluation times. With buffered
+aggregation, several uploads can contribute to one model update. The lower
+panel plots the configured validation metric in its original units. An
+undefined score leaves a gap in the curve.
+
+Next to the main figure the script writes a `_zoom` view of the first 5 virtual
+seconds. Pass `--max_vt T` to plot only the first `T` seconds instead.
 
 ```bash
 python vsim/run_vsim.py --num_clients 4 --base_step_time 0.01 --save_history h.json

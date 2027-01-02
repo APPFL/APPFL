@@ -1,7 +1,7 @@
 """Generate a virtual-time timeline diagram from an async vsim run.
 
-Shows per-client training & communication intervals, global model
-aggregation points, and global eval markers on a shared time axis.
+Shows per-client training & communication intervals, completed
+uploads, and global eval markers on a shared time axis.
 
 The input is the history JSON written by ``run_vsim.py --save_history``. A
 ``vsim.log`` is also accepted, for runs made without that flag, and its event
@@ -11,6 +11,7 @@ Usage:
     python vsim/plot_timeline.py <history.json | vsim.log> [--out <output.png>] [--max_vt <seconds>]
 """
 
+import math
 import os
 import re
 import json
@@ -211,7 +212,7 @@ def plot_timeline(starts, dones, evals, out_path, max_vt=None):
             linewidth=0.3,
         )
 
-    # aggregation points (DONE events)
+    # An upload may be buffered before the model is updated.
     for d in dones:
         y = cid_to_y[d["client"]]
         ax_timeline.plot(
@@ -248,27 +249,34 @@ def plot_timeline(starts, dones, evals, out_path, max_vt=None):
             marker="|",
             linestyle="None",
             markersize=8,
-            label="Aggregation",
+            label="Upload",
         ),
         plt.Line2D([0], [0], color="#55A868", linestyle="--", label="Global Eval"),
     ]
     ax_timeline.legend(handles=legend_patches, loc="upper right", fontsize=8)
 
-    # accuracy curve
+    # global validation curve
     ax_acc.set_xlabel("Virtual Time (seconds)")
-    if evals:
+    scores = [e["acc"] for e in evals]
+    if scores:
         vts = [e["vt"] for e in evals]
-        accs = [e["acc"] for e in evals]
-        ax_acc.plot(vts, accs, "-o", color="#4C72B0", markersize=3, linewidth=1.5)
-        ax_acc.set_ylabel("Global Accuracy (%)")
+        ax_acc.plot(vts, scores, "-o", color="#4C72B0", markersize=3, linewidth=1.5)
+        ax_acc.set_ylabel("Global validation metric")
         ax_acc.grid(True, alpha=0.3)
-        ax_acc.set_ylim(0, max(accs) * 1.15)
-    else:
+        # Matplotlib autoscales finite scores. Include zero without clipping
+        # negative values or treating an undefined score as an axis limit.
+        low, high = ax_acc.get_ylim()
+        ax_acc.set_ylim(min(0, low), max(0, high))
+    if not any(map(math.isfinite, scores)):
+        message = (
+            "no finite validation scores in this run"
+            if evals
+            else "no global eval in this run (needs --eval_every and a server val_data_configs)"
+        )
         ax_acc.text(
             0.5,
             0.5,
-            "no global eval in this run "
-            "(needs --eval_every and a server val_data_configs)",
+            message,
             transform=ax_acc.transAxes,
             ha="center",
             va="center",
