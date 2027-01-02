@@ -8,6 +8,7 @@ import json
 import logging
 import random
 from collections import Counter
+from unittest.mock import Mock
 
 import pytest
 
@@ -131,6 +132,29 @@ def _make_driver(
 
 
 # --------------------------- tests --------------------------- #
+@pytest.mark.parametrize(
+    "scores, expected",
+    [
+        ([100.0, 0.0], 0.0),
+        ([80.0, 90.0, None], 90.0),
+        (75.0, 75.0),
+        ([], None),
+        (None, None),
+    ],
+)
+def test_report_last_client_score_per_upload(scores, expected):
+    driver = _make_driver(1, 1, [1.0], target=1)
+    driver.clients["C0"].acc = scores
+    driver.logger.log_content = Mock()
+
+    driver.run()
+
+    row = driver.logger.log_content.call_args.args[0]
+    assert row["event"] == "DONE"
+    assert row["val_acc"] == (expected if expected is not None else "-")
+    assert driver.history[0]["val_accuracy"] == scores
+
+
 def test_client_profile_math():
     p = ClientProfile(compute_factor=2.0, bandwidth=100.0)
     assert p.compute_time(0.01, 100) == 2.0

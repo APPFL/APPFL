@@ -17,6 +17,7 @@ from datetime import datetime
 from omegaconf import OmegaConf
 from appfl.agent import ServerAgent, ClientAgent
 from appfl.vsim import AsyncSimDriver, SyncSimDriver, ClientProfile, VsimLogger
+from appfl.vsim.async_sim_driver import last_client_accuracy
 
 
 def build_profiles_from_json(client_ids, path):
@@ -352,9 +353,9 @@ def main():
     # ---- summary ----
     if mode == "async":
         accs = [
-            r["val_accuracy"]
+            score
             for r in driver.history
-            if isinstance(r.get("val_accuracy"), (int, float))
+            if (score := last_client_accuracy(r.get("val_accuracy"))) is not None
         ]
         if accs:
             logger.info(

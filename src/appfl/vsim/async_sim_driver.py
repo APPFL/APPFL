@@ -17,6 +17,17 @@ from typing import Dict, List, Optional
 from .base_sim_driver import BaseSimDriver
 
 
+def last_client_accuracy(value) -> Optional[float]:
+    """Return the last measured score for one upload, or None if unmeasured."""
+    # VanillaTrainer reports a scalar in step mode and a list in epoch mode.
+    if isinstance(value, list):
+        for score in reversed(value):
+            if isinstance(score, (int, float)):
+                return score
+        return None
+    return value if isinstance(value, (int, float)) else None
+
+
 class AsyncSimDriver(BaseSimDriver):
     """Virtual-time asynchronous FL simulation driver.
 
@@ -222,6 +233,7 @@ class AsyncSimDriver(BaseSimDriver):
             < 1e-9,
             "comm_bytes": comm_bytes,
         }
+        score = last_client_accuracy(val_acc)
         self.logger.log_content(
             {
                 "vtime": completion_time,
@@ -229,7 +241,7 @@ class AsyncSimDriver(BaseSimDriver):
                 "client": cid,
                 "epoch": epoch_now,
                 "staleness": staleness,
-                "val_acc": val_acc if isinstance(val_acc, (int, float)) else "-",
+                "val_acc": score if score is not None else "-",
             }
         )
 
