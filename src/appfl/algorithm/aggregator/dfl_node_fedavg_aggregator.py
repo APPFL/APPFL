@@ -72,9 +72,15 @@ class DFLNodeFedAvgAggregator(BaseAggregator):
             neighbor_models if named else None, mixing_weights, local_id, len(models)
         )
 
+        uniform = all(weight == own_weight for weight in peer_weights.values())
         new_model = {}
-        for name in local_model:
-            mixed = local_model[name] * own_weight
+        for name, local in local_model.items():
+            if uniform and torch.is_tensor(local) and local.dtype in _INTEGER_DTYPES:
+                values = [local] + [model[name] for model in models]
+                if all(torch.is_tensor(v) and v.dtype == local.dtype for v in values):
+                    new_model[name] = _integer_mean(values)
+                    continue
+            mixed = local * own_weight
             if named:
                 for node_id, model in neighbor_models.items():
                     mixed = mixed + model[name] * peer_weights[str(node_id)]
@@ -82,11 +88,7 @@ class DFLNodeFedAvgAggregator(BaseAggregator):
                 for i, model in enumerate(models):
                     mixed = mixed + model[name] * peer_weights[str(i)]
             # Integer buffers (e.g. `num_batches_tracked`) must not silently become floats.
-            new_model[name] = (
-                mixed.to(local_model[name].dtype)
-                if torch.is_tensor(local_model[name])
-                else mixed
-            )
+            new_model[name] = mixed.to(local.dtype) if torch.is_tensor(local) else mixed
 
         if self.model is not None:
             self.model.load_state_dict(new_model)
@@ -126,3 +128,23 @@ class DFLNodeFedAvgAggregator(BaseAggregator):
                 f"mixing weights sum to {total}, which cannot be normalized"
             )
         return own / total, {key: value / total for key, value in peers.items()}
+
+
+_INTEGER_DTYPES = (torch.uint8, torch.int8, torch.int16, torch.int32, torch.int64)
+
+
+def _integer_mean(values):
+    """Average counters exactly without overflowing their sum or rounding a float."""
+    count = len(values)
+    # Divide first so even the sum of int64 quotients fits in int64.
+    whole = torch.zeros_like(values[0], dtype=torch.int64)
+    remainder = torch.zeros_like(whole)
+    for value in values:
+        value = value.long()
+        whole.add_(value.div(count, rounding_mode="trunc"))
+        remainder.add_(value.fmod(count))
+
+    # Form the floor, then truncate negative fractional means toward zero.
+    whole.add_(remainder.div(count, rounding_mode="floor"))
+    whole.add_((whole < 0) & (remainder.remainder(count) != 0))
+    return whole.to(values[0].dtype)
