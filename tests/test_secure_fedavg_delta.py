@@ -13,9 +13,11 @@ from appfl.privacy import SecureAggregator
 
 
 def _delta(value):
-    flat, shapes = SecureAggregator.flatten_state_dict(
-        {"weight": torch.tensor([[value]])}
-    )
+    return _update({"weight": torch.tensor([[value]])})
+
+
+def _update(state):
+    flat, shapes = SecureAggregator.flatten_state_dict(state)
     return {
         "type": "masked_update_flat",
         "flat": flat,
@@ -44,6 +46,47 @@ def test_first_delta_uses_starting_model(optimize, with_model):
         assert result["weight"].item() == expected
         if with_model:
             assert model.weight.item() == expected
+
+
+@pytest.mark.parametrize("optimize", [False, True])
+def test_batch_norm_counter_starts_each_round_from_loaded_state(optimize):
+    model = nn.BatchNorm1d(1, momentum=None)
+    model.num_batches_tracked.fill_(4)
+    server = FedAvgAggregator(
+        model=model,
+        aggregator_configs=OmegaConf.create(
+            {"use_secure_agg": True, "optimize_memory": optimize}
+        ),
+    )
+    key = "num_batches_tracked"
+    updates = {
+        "a": _update({key: torch.tensor(1)}),
+        "b": _update({key: torch.tensor(2)}),
+    }
+
+    # Clients train one and two batches. The model starts round two at 5.
+    for expected in (5, 6):
+        result = server.aggregate(updates)
+        assert model.num_batches_tracked.item() == expected
+        for state in (result, server.get_parameters()):
+            assert state[key].item() == expected
+            assert state[key].dtype == model.num_batches_tracked.dtype
+
+
+@pytest.mark.parametrize("optimize", [False, True])
+def test_half_model_keeps_full_precision_delta_sum(optimize):
+    model = nn.Linear(1, 1, bias=False).half()
+    nn.init.ones_(model.weight)
+    server = FedAvgAggregator(
+        model=model,
+        aggregator_configs=OmegaConf.create(
+            {"use_secure_agg": True, "optimize_memory": optimize}
+        ),
+    )
+    step = 2**-11  # Half the gap to the next float16 after 1.
+    for i in (1, 2):
+        result = server.aggregate({"a": _delta(step), "b": _delta(step)})
+        assert result["weight"].item() == 1 + i * step
 
 
 @pytest.mark.parametrize("optimize", [False, True])

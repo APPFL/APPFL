@@ -197,38 +197,36 @@ class FedAvgAggregator(BaseAggregator):
             aggregated_state = SecureAggregator.unflatten_to_state_dict(
                 weighted_sum, shapes, device
             )
-            if self.global_state is None:
-                # Clients send local minus initial weights, including in round one.
-                initial = self.model.state_dict() if self.model is not None else {}
-                first_state = {}
-                for name, delta in aggregated_state.items():
-                    if name not in initial:
-                        first_state[name] = delta.detach().clone()
-                        continue
-                    # Addition must not broadcast an incompatible update.
-                    if initial[name].shape != delta.shape:
-                        raise RuntimeError(
-                            f"size mismatch for {name}: expected {initial[name].shape}, got {delta.shape}"
-                        )
-                    first_state[name] = initial[name].to(delta.device) + delta
-                self.global_state = first_state
+            # Each update is relative to the model the clients loaded.
+            first_round = self.global_state is None
+            if first_round:
+                previous = self.model.state_dict() if self.model is not None else {}
+                updated = {}
             else:
-                if self.optimize_memory:
-                    with torch.no_grad():
-                        for name, tensor in aggregated_state.items():
-                            if name in self.global_state:
-                                self.global_state[name] = safe_inplace_operation(
-                                    self.global_state[name], "add", tensor
-                                )
-                            else:
-                                self.global_state[name] = tensor.detach().clone()
-                    optimize_memory_cleanup(force_gc=True)
-                else:
-                    for name, tensor in aggregated_state.items():
-                        if name in self.global_state:
-                            self.global_state[name] = self.global_state[name] + tensor
-                        else:
-                            self.global_state[name] = tensor.detach().clone()
+                previous = updated = self.global_state
+
+            with torch.no_grad():
+                for name, delta in aggregated_state.items():
+                    if name not in previous:
+                        updated[name] = delta.detach().clone()
+                        continue
+                    base = previous[name].to(delta.device)
+                    if base.shape != delta.shape:
+                        raise RuntimeError(
+                            f"size mismatch for {name}: expected {base.shape}, got {delta.shape}"
+                        )
+                    if not (base.is_floating_point() or base.is_complex()):
+                        # BatchNorm loads an integer counter, even when the
+                        # clients' mean change is fractional.
+                        updated[name] = (base + delta).to(base.dtype)
+                    elif self.optimize_memory and not first_round:
+                        updated[name] = base.add_(delta)
+                    else:
+                        updated[name] = base + delta
+
+            self.global_state = updated
+            if self.optimize_memory and not first_round:
+                optimize_memory_cleanup(force_gc=True)
 
             if self.model is not None:
                 self.model.load_state_dict(self.global_state, strict=False)
