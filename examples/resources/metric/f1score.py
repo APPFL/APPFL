@@ -6,6 +6,17 @@ def f1score(y_true, y_pred, average="macro"):
         y_pred = np.round(y_pred)
     else:
         y_pred = y_pred.argmax(axis=1)
+    y_true = np.asanyarray(y_true)
+    if y_true.ndim == 2 and y_true.shape[1] == 1:
+        y_true = y_true[:, 0]
+    if y_true.ndim != 1 or y_true.shape != y_pred.shape:
+        raise ValueError("Expected one label per prediction")
+
+    if average == "micro":
+        # With one label per sample, each error adds one FP and one FN.
+        # Pooling over all classes gives the fraction of correct predictions.
+        return np.mean(y_true == y_pred) if y_pred.size else 0.0
+
     # Get unique classes
     classes = np.unique(np.concatenate([y_true, y_pred]))
 
@@ -29,9 +40,7 @@ def f1score(y_true, y_pred, average="macro"):
         f1_scores.append(f1)
 
     # Calculate the overall F1 score based on the averaging strategy
-    if average == "micro":
-        overall_f1 = np.sum(f1_scores) / max(len(f1_scores), 1e-8)
-    elif average == "macro":
+    if average == "macro":
         overall_f1 = np.mean(f1_scores)
     elif average == "weighted":
         class_counts = [np.sum(y_true == class_label) for class_label in classes]

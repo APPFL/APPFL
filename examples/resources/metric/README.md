@@ -19,3 +19,8 @@ def accuracy(y_true, y_pred):
         raise ValueError("Expected one label per prediction")
     return 100 * np.sum(y_pred == y_true) / y_pred.shape[0]
 ```
+
+The [F1 example](./f1score.py) accepts the same single-label shapes and
+returns a score between 0 and 1. For labels `[0, 0, 0, 0, 1]` and five
+predictions of class 0, `f1_micro` gives 4/5. The default `f1score`
+uses the macro average of the two class scores, (8/9 + 0)/2 = 4/9.
