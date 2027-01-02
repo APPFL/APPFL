@@ -10,6 +10,7 @@ Run from the examples/ directory (relative ./resources paths in the config):
 
 import argparse
 import json
+import math
 import os
 import random
 from datetime import datetime
@@ -114,6 +115,27 @@ def save_history(history, path):
             indent=2,
             default=lambda o: o.tolist() if hasattr(o, "tolist") else str(o),
         )
+
+
+def log_global_accuracy(history, mode, logger):
+    """Report the last measured score, which can predate the final model."""
+    step = "epoch" if mode == "async" else "round"
+    scores = [
+        (r[step], r["global_val_accuracy"])
+        for r in history
+        if isinstance(r.get("global_val_accuracy"), (int, float))
+    ]
+    if not scores:
+        return
+    if mode == "async":
+        curve = " ".join(f"e{e}:{a:.1f}" for e, a in scores)
+        logger.info(f"GLOBAL val_accuracy curve -> {curve}")
+    last_step, last_score = scores[-1]
+    maximum = max((a for _, a in scores if math.isfinite(a)), default=math.nan)
+    logger.info(
+        f"GLOBAL last evaluated {step}={last_step} | "
+        f"val_accuracy={last_score:.2f} | max={maximum:.2f}"
+    )
 
 
 def main():
@@ -360,17 +382,6 @@ def main():
             logger.info(
                 f"last per-client val_accuracy={accs[-1]:.2f} | max={max(accs):.2f}"
             )
-        gevals = [
-            (r["epoch"], r["global_val_accuracy"])
-            for r in driver.history
-            if isinstance(r.get("global_val_accuracy"), (int, float))
-        ]
-        if gevals:
-            curve = " ".join(f"e{e}:{a:.1f}" for e, a in gevals)
-            logger.info(f"GLOBAL val_accuracy curve -> {curve}")
-            logger.info(
-                f"GLOBAL final={gevals[-1][1]:.2f} | max={max(a for _, a in gevals):.2f}"
-            )
     else:
         non_skipped = [r for r in driver.history if not r.get("skipped")]
         if non_skipped:
@@ -382,15 +393,7 @@ def main():
                 f"sync summary: {len(non_skipped)} rounds completed, "
                 f"avg_accepted={avg_accepted:.1f}, avg_round_dur={avg_dur:.2f}s"
             )
-        gevals = [
-            (r["round"], r["global_val_accuracy"])
-            for r in driver.history
-            if isinstance(r.get("global_val_accuracy"), (int, float))
-        ]
-        if gevals:
-            logger.info(
-                f"GLOBAL final={gevals[-1][1]:.2f} | max={max(a for _, a in gevals):.2f}"
-            )
+    log_global_accuracy(driver.history, mode, logger)
 
     # ---- virtual-time invariant verification ----
     if args.verify:

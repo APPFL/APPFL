@@ -20,7 +20,7 @@ from appfl.misc.utils import (
     get_appfl_scheduler,
 )
 from concurrent.futures import Future
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, IterableDataset
 from omegaconf import OmegaConf, DictConfig
 from typing import Union, Dict, OrderedDict, Tuple, Optional
 from appfl.misc.data_readiness.report import (
@@ -198,7 +198,7 @@ class ServerAgent:
 
     def server_validate(self):
         """
-        Validate the server model using the validation dataset.
+        Validate the server model, returning None if there are no batches.
         """
         if not hasattr(self, "_val_dataset"):
             self.logger.info("No validation dataset is provided.")
@@ -566,23 +566,27 @@ class ServerAgent:
                     else {}
                 ),
             )
+            shuffle = self.server_agent_config.server_configs.val_data_configs.get(
+                "shuffle", False
+            )
+            if shuffle and not isinstance(self._val_dataset, IterableDataset):
+                # RandomSampler requires at least one sample.
+                shuffle = len(self._val_dataset) > 0
             self._val_dataloader = DataLoader(
                 self._val_dataset,
                 batch_size=self.server_agent_config.server_configs.val_data_configs.get(
                     "batch_size", 1
                 ),
-                shuffle=self.server_agent_config.server_configs.val_data_configs.get(
-                    "shuffle", False
-                ),
+                shuffle=shuffle,
                 num_workers=self.server_agent_config.server_configs.val_data_configs.get(
                     "num_workers", 0
                 ),
             )
 
-    def _validate(self) -> Tuple[float, float]:
+    def _validate(self) -> Optional[Tuple[float, float]]:
         """
         Validate the model
-        :return: loss, accuracy
+        :return: loss and accuracy, or None for an empty validation pass
         """
         device = self.server_agent_config.server_configs.get("device", "cpu")
         self.model.to(device)
@@ -596,13 +600,16 @@ class ServerAgent:
                 val_loss += self.loss_fn(output, target).item()
                 target_true.append(target.detach().cpu().numpy())
                 target_pred.append(output.detach().cpu().numpy())
-        val_loss /= len(self._val_dataloader)
-        val_accuracy = float(
-            self.metric(np.concatenate(target_true), np.concatenate(target_pred))
-        )
         # Move the model back to the cpu for future aggregation
         if device != "cpu":
             self.model.to("cpu")
+        if not target_true:
+            return None
+        # An iterable loader's length may be an estimate or unavailable.
+        val_loss /= len(target_true)
+        val_accuracy = float(
+            self.metric(np.concatenate(target_true), np.concatenate(target_pred))
+        )
         return val_loss, val_accuracy
 
     def _set_seed(self):
