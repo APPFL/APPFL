@@ -1,4 +1,5 @@
 import gc
+import math
 import torch
 from omegaconf import DictConfig
 from appfl.algorithm.aggregator import BaseAggregator
@@ -188,6 +189,6 @@ class FedQueueAggregator(BaseAggregator):
             return lambda u: 1.0 / (1.0 + beta * u)
         elif staleness_fn_name == "exponential":
             beta = kwargs["beta"]
-            return lambda u: torch.exp(-beta * u)
+            return lambda u: math.exp(-beta * u)
         else:
             raise NotImplementedError

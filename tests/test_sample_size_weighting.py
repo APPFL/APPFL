@@ -8,6 +8,8 @@ used to divide by zero when every registered sample size was 0; like FedAvg, the
 now fall back to equal weights.
 """
 
+import math
+
 import pytest
 import torch
 from omegaconf import OmegaConf
@@ -19,6 +21,7 @@ from appfl.algorithm.aggregator import (
     FedAvgAggregator,
     FedAvgMAggregator,
     FedBuffAggregator,
+    FedQueueAggregator,
     FedYogiAggregator,
 )
 
@@ -153,3 +156,27 @@ def test_async_all_clients_registered(cls, configs, sizes, weight_of_b):
     out = agg.aggregate("B", {"w": torch.ones(1)})["w"].item()
     # B's update is scaled by the default alpha of 0.9 times its weight.
     assert out == pytest.approx(0.9 * weight_of_b)
+
+
+@pytest.mark.parametrize("registered, expected", [(True, 8.0), (False, 26 / 3)])
+def test_fedqueue_exponential_staleness(registered, expected):
+    agg = FedQueueAggregator(
+        aggregator_configs=OmegaConf.create(
+            {
+                "staleness_fn": "exponential",
+                "staleness_fn_kwargs": {"beta": math.log(2)},
+            }
+        )
+    )
+    if registered:
+        agg.set_client_sample_size("A", 1)
+        agg.set_client_sample_size("B", 2)
+
+    # B is one round late, so its weight halves. The A:B ratio is 1:1
+    # with sample sizes and 2:1 when both clients start with equal weight.
+    result = agg.aggregate(
+        local_models=_upload({"A": 10, "B": 6}),
+        staleness={"A": 0, "B": 1},
+        local_steps={"A": 1, "B": 1},
+    )
+    assert result["w"].item() == pytest.approx(expected)
